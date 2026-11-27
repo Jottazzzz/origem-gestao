@@ -38,8 +38,8 @@ try {
  for(const [username,role] of [['suporte','Suporte'],['yasmin','Administrador']]){
   const name=await rl.question(`Nome de exibição para ${username}: `);
   if(!name.trim()||name.length>120)throw Error('Nome inválido.');
-  const password=await hidden(`Senha temporária forte para ${username} (mínimo 16 caracteres): `);
-  if(password.length<16||password.length>256||!/[A-Z]/.test(password)||!/[a-z]/.test(password)||!/[0-9]/.test(password)||!/[!@#$%&*+?_-]/.test(password))throw Error('Senha temporária deve ter maiúscula, minúscula, algarismo e caractere especial.');
+  const password=await hidden(`Senha temporária forte para ${username} (mínimo 12 caracteres): `);
+  if(password.length<12||password.length>256||!/[A-Z]/.test(password)||!/[a-z]/.test(password)||!/[0-9]/.test(password)||!/[\p{P}\p{S}]/u.test(password))throw Error('Senha temporária deve ter no mínimo 12 caracteres, incluindo maiúscula, minúscula, número e caractere especial.');
   if(password!==await hidden('Confirme a senha temporária: '))throw Error('Senhas não coincidem.');
   const salt=randomBytes(16),hash=pbkdf2Sync(password,salt,100000,32,'sha256'),now=new Date().toISOString();
   userValues.push([randomUUID(),username,hash.toString('base64'),salt.toString('base64'),name.trim(),role,now,now].map(quote));

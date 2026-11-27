@@ -3,6 +3,7 @@ import {writeFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {spawnSync} from 'node:child_process';
+import {createRequire} from 'node:module';
 import {createInterface} from 'node:readline/promises';
 import {Writable} from 'node:stream';
 import {productionConfig,configPath} from './cloudflare-config.mjs';
@@ -12,10 +13,17 @@ if(!local&&!process.argv.includes('--remote'))throw Error('Use --local ou --remo
 if(!process.stdin.isTTY)throw Error('Execute em um terminal interativo.');
 const dest=local?'--local':'--remote';
 if(!local)productionConfig();
-const bin=process.platform==='win32'?'npx.cmd':'npx';
-const invoke=(args,stdio='inherit')=>spawnSync(bin,['--no-install','wrangler','d1','execute','DB',dest,'--config',configPath,...args],{stdio,shell:process.platform==='win32',encoding:'utf8'});
+const require=createRequire(import.meta.url);
+const wranglerCli=require.resolve('wrangler/bin/wrangler.js');
+// Execute Node diretamente: cmd.exe pode dividir o SQL e interpretar parênteses.
+const invoke=(args,stdio='inherit')=>spawnSync(process.execPath,[wranglerCli,'d1','execute','DB',dest,'--config',configPath,...args],{stdio,shell:false,encoding:'utf8'});
 const check=invoke(['--command','SELECT COUNT(*) AS total FROM users','--json'],'pipe');
-if(check.status!==0)throw Error('Não foi possível verificar o banco. Aplique as migrações primeiro.');
+if(check.error)throw Error('Não foi possível iniciar o Wrangler: '+check.error.message);
+if(check.status!==0){
+ const diagnostic=String(check.stderr||check.stdout||'Wrangler encerrou sem diagnóstico.').slice(-4000);
+ console.error(diagnostic);
+ throw Error('Consulta ao D1 falhou. Confira o diagnóstico acima: acesso, conta, conexão ou estrutura do banco.');
+}
 const result=JSON.parse(check.stdout);
 if(result[0]?.results?.[0]?.total!==0)throw Error('O banco já contém usuários. O provisionamento inicial não altera contas existentes.');
 let muted=false;

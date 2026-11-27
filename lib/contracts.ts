@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { legalDetailsSchema, type LegalDetails } from "./legal-details";
 
 export const contractStatuses = ["draft", "active", "expiring", "expired", "ended", "archived"] as const;
 export type ContractStatus = typeof contractStatuses[number];
@@ -14,6 +15,7 @@ export type ContractEvent = {
 };
 
 export type Contract = {
+  legalDetails?: LegalDetails;
   id: string;
   partyType: "company" | "person";
   legalName: string;
@@ -84,6 +86,7 @@ export function isValidCnpj(value: string) {
 const requiredText = (label: string, min = 2, max = 160) => z.string().trim().min(min, `${label} é obrigatório.`).max(max, `${label} excedeu o limite de ${max} caracteres.`);
 
 export const contractInputSchema = z.object({
+  legalDetails: legalDetailsSchema.optional(),
   partyType: z.enum(["company", "person"]),
   legalName: requiredText("Nome ou razão social", 3),
   tradeName: z.string().trim().max(160),
@@ -130,11 +133,11 @@ export const contractStatusSchema = z.object({
   reason: z.string().trim().min(3, "Informe o motivo da alteração.").max(500),
 });
 
-export function effectiveStatus(storedStatus: StoredContractStatus, endDate: string, today = new Date()) : ContractStatus {
+export function effectiveStatus(storedStatus: StoredContractStatus, endDate: string, today = new Date(),warningDays=30) : ContractStatus {
   if (storedStatus !== "active") return storedStatus;
   const days = daysUntilEndDate(endDate, today);
   if (days < 0) return "expired";
-  if (days <= 30) return "expiring";
+  if (days <= warningDays) return "expiring";
   return "active";
 }
 

@@ -1,19 +1,29 @@
-"use client"
+"use client";
+import {SettingsProvider,useSystemSettings} from "@/components/system-settings";
+import {defaultSettings,pileTurningOverdue,type SystemSettings} from "@/lib/system-settings";
+import {PasswordChange} from "@/components/password-change";
+import {Access,useAccess} from "@/components/access";
+import {can} from "@/lib/permissions";
 
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 import Image from "next/image"
+import { nextPileNumber } from "@/lib/pile-create"
+import { environmentalMetrics } from "@/lib/environmental-metrics"
+import { temperatureRange, temperatureStatus } from "@/lib/temperature-rule"
+import { migrateCollection } from "@/lib/collection-flow"
 import origemLogoUrl from "../public/favicon-orange-hd.png?inline"
 import type { LucideIcon } from "lucide-react"
 import {
   AlertTriangle, Bell, CalendarClock, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight,
   Building2, CircleAlert, ClipboardCheck, Clock3, ExternalLink,
-  Download, Eye, EyeOff, FileSignature, Gauge, History, LayoutDashboard, ListFilter, LockKeyhole, LogOut, MapPin,
+  Eye, EyeOff, FileSignature, Gauge, History, LayoutDashboard, ListFilter, LockKeyhole, LogOut, MapPin,
   MapPinned, MessageCircle, PackageOpen, Pencil, Plus, Recycle, RefreshCw, Repeat2,
   RotateCcw, Scale, Search, Settings2, ShieldCheck, Sprout, Thermometer, TrendingUp,
   Trash2, Truck, Users, Waves,
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { AuditEventDetails } from "@/components/audit-event-details"
 import { ContractWorkspace } from "@/components/contracts/contract-workspace"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -42,70 +52,44 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { Toaster } from "@/components/ui/sonner"
+import { collectionQueue } from "@/lib/collection-queue";
+import { canDeleteContract } from "@/lib/permissions";
+import { UserSettings } from "@/components/user-settings";
 import { useContracts } from "@/hooks/use-contracts"
 import { effectiveStatus, formatIsoDate, type Contract } from "@/lib/contracts"
+import type { Pile } from "@/lib/pile-history"
+import type { YardAction, YardSnapshot } from "@/lib/yard"
 
-type View = "dashboard" | "alertas" | "leiras" | "coletas" | "contratos" | "impacto" | "auditoria"
-type Role = "Gestor" | "Administrativo"
-type AuthUser = { id: string; username: string; displayName: string; role: Role; mustChangePassword: boolean }
+type View = "dashboard" | "alertas" | "leiras" | "coletas" | "pesagens" | "contratos" | "impacto" | "auditoria" | "configuracoes"
+type Role = string
+type AuthUser = { id: string; username: string; displayName: string; role: Role; mustChangePassword: boolean; permissions?: string[] }
 type AuditCategory = "Geral" | "Coletas" | "Rotas" | "Leiras" | "Contratos" | "Configuração"
-type Pile = {
-  id: number; temperature: number; humidity: number; measuredAt: string; turnedAt: string
-}
 type Collection = {
   id: number; client: string; when: string; route: string; weight: number | null;
-  status: "Planejada" | "Realizada" | "Pendente" | "Reagendada"; note: string;
+  contractId?: string; clientDocument?: string; status: "Agendada" | "Atrasada" | "Realizada"; note: string; outcome?: string; closedAt?: string; closedBy?: string;
   date: string; time: string; bombs: number; bombType: string; address: string;
   contactName: string; whatsapp: string; accessInstructions: string;
   recurrence: "Não repetir" | "Semanal" | "2x por semana" | "Quinzenal" | "Mensal"
 }
 type Route = { id: number; name: string; area: string; day: string }
-type AuditEntry = { id: number; action: string; detail: string; user: string; at: string; category: AuditCategory }
+type RouteClosure = { id: string; routeName: string; collectionDate: string; note: string; closedBy: string; closedAt: string }
+type AuditEntry = { id: number | string; action: string; detail: string; user: string; at: string; category: AuditCategory }
 type DeleteTarget = { kind: "coleta" | "rota" | "leira"; id: number; label: string }
-
-const PILES: Pile[] = [
-  { id: 1, temperature: 38.6, humidity: 62, measuredAt: "Hoje, 08:40", turnedAt: "24/08" },
-  { id: 2, temperature: 41.2, humidity: 58, measuredAt: "Hoje, 08:32", turnedAt: "25/08" },
-  { id: 3, temperature: 45.8, humidity: 55, measuredAt: "Ontem, 16:15", turnedAt: "28/08" },
-  { id: 4, temperature: 39.4, humidity: 66, measuredAt: "Hoje, 08:18", turnedAt: "23/08" },
-  { id: 5, temperature: 43.1, humidity: 59, measuredAt: "Ontem, 16:08", turnedAt: "27/08" },
-  { id: 6, temperature: 40, humidity: 61, measuredAt: "Hoje, 08:05", turnedAt: "22/08" },
-  { id: 7, temperature: 47.3, humidity: 53, measuredAt: "Ontem, 15:52", turnedAt: "29/08" },
-  { id: 8, temperature: 42, humidity: 57, measuredAt: "Hoje, 07:55", turnedAt: "26/08" },
-]
-
-const COLLECTIONS: Collection[] = [
-  { id: 1, client: "[DEMO] Cliente A", when: "02/09/2026, 09:00", date: "2026-09-02", time: "09:00", route: "Rota Norte", bombs: 4, bombType: "bombonas médias", address: "Endereço fictício A", contactName: "Contato fictício", whatsapp: "", accessInstructions: "Exemplo de instrução de acesso.", recurrence: "2x por semana", weight: null, status: "Planejada", note: "" },
-  { id: 2, client: "[DEMO] Cliente B", when: "02/09/2026, 10:30", date: "2026-09-02", time: "10:30", route: "Rota Norte", bombs: 3, bombType: "bombonas", address: "Endereço fictício B", contactName: "Contato fictício", whatsapp: "", accessInstructions: "Exemplo de orientação de chegada.", recurrence: "Semanal", weight: null, status: "Pendente", note: "Cliente não estava no local" },
-  { id: 3, client: "[DEMO] Cliente C", when: "02/09/2026, 13:30", date: "2026-09-02", time: "13:30", route: "Rota Centro", bombs: 6, bombType: "bombonas", address: "Endereço fictício C", contactName: "Contato fictício", whatsapp: "", accessInstructions: "Exemplo de acesso alternativo.", recurrence: "2x por semana", weight: 84, status: "Realizada", note: "Sem ocorrências" },
-  { id: 4, client: "[DEMO] Cliente D", when: "03/09/2026, 08:30", date: "2026-09-03", time: "08:30", route: "Rota Sul", bombs: 2, bombType: "bombonas pequenas", address: "Endereço fictício D", contactName: "Contato fictício", whatsapp: "", accessInstructions: "Exemplo de acesso aos fundos.", recurrence: "Semanal", weight: null, status: "Planejada", note: "" },
-]
-
-const ROUTES: Route[] = [
-  { id: 1, name: "Rota Norte", area: "Zona Norte e bairros próximos", day: "Segunda e quinta" },
-  { id: 2, name: "Rota Centro", area: "Centro e região comercial", day: "Terça e sexta" },
-  { id: 3, name: "Rota Sul", area: "Zona Sul e bairros próximos", day: "Quarta" },
-]
-
-const INITIAL_AUDIT: AuditEntry[] = [
-  { id: 1, action: "Regra de temperatura atualizada", detail: "Limite 40°C e margem preventiva 2°C", user: "Gestor", at: "01/09/2026, 08:12", category: "Configuração" },
-  { id: 2, action: "Contrato renovado", detail: "[DEMO] Cliente C — aditivo registrado", user: "Administrativo", at: "31/08/2026, 16:40", category: "Contratos" },
-  { id: 3, action: "Coleta reagendada", detail: "[DEMO] Cliente B — cliente ausente", user: "Administrativo", at: "31/08/2026, 10:46", category: "Coletas" },
-]
 
 const NAV: { id: View; label: string; icon: LucideIcon }[] = [
   { id: "dashboard", label: "Visão geral", icon: LayoutDashboard },
   { id: "alertas", label: "Central de alertas", icon: Bell },
-  { id: "leiras", label: "Pátio e leiras", icon: Thermometer },
-  { id: "coletas", label: "Rotas e coletas", icon: Truck },
+  { id: "leiras", label: "Leiras", icon: Thermometer },
+  { id: "coletas", label: "Coletas", icon: Truck },
+  { id: "pesagens", label: "Pesagens", icon: Scale },
   { id: "contratos", label: "Contratos e clientes", icon: FileSignature },
   { id: "auditoria", label: "Auditoria", icon: History },
+  { id: "configuracoes", label: "Configurações", icon: Settings2 },
 ]
 
 const collectionTone = (s: Collection["status"]) => s === "Realizada"
   ? "bg-emerald-100 text-emerald-800 border-emerald-200"
-  : s === "Pendente" ? "bg-red-100 text-red-800 border-red-200"
-  : s === "Reagendada" ? "bg-blue-100 text-blue-800 border-blue-200"
+  : s === "Atrasada" ? "bg-red-100 text-red-800 border-red-200"
   : "bg-stone-100 text-stone-700 border-stone-200"
 
 function normalizeCollection(item: Partial<Collection>, index: number): Collection {
@@ -114,35 +98,11 @@ function normalizeCollection(item: Partial<Collection>, index: number): Collecti
   const date = item.date ?? (item.when?.includes("Amanhã") ? addDays(today, 1) : today)
   return {
     id: item.id ?? Date.now() + index, client: item.client ?? "Cliente", when: item.when ?? `${date}, ${time}`,
-    route: item.route ?? "Rota Norte", weight: item.weight ?? null, status: item.status ?? "Planejada", note: item.note ?? "",
+    route: item.route ?? "Rota Norte", weight: item.weight ?? null, status: item.status ?? "Agendada", note: item.note ?? "", contractId: item.contractId, clientDocument: item.clientDocument, outcome: item.outcome, closedAt: item.closedAt, closedBy: item.closedBy,
     date, time, bombs: item.bombs ?? 2, bombType: item.bombType ?? "bombonas", address: item.address ?? "Endereço não informado",
     contactName: item.contactName ?? "", whatsapp: item.whatsapp ?? "",
     accessInstructions: item.accessInstructions ?? "", recurrence: item.recurrence ?? "Semanal",
   }
-}
-
-function syncLegacyDemoCollections(items: Collection[], today = businessDateKey()) {
-  const legacyDates = new Map<number, { date: string; offset: number }>([
-    [1, { date: "2026-09-02", offset: 0 }],
-    [2, { date: "2026-09-02", offset: 0 }],
-    [3, { date: "2026-09-02", offset: 0 }],
-    [4, { date: "2026-09-03", offset: 1 }],
-  ])
-  return items.map((item) => {
-    const legacy = legacyDates.get(item.id)
-    if (!legacy || item.date !== legacy.date) return item
-    const date = addDays(today, legacy.offset)
-    return { ...item, date, when: `${formatDate(date)}, ${item.time}` }
-  })
-}
-
-function normalizePileDates(items: Pile[], today = businessDateKey()) {
-  return items.map((item) => {
-    const relative = item.measuredAt.match(/^(Hoje|Ontem),\s*(\d{2}:\d{2})$/)
-    if (!relative) return item
-    const date = relative[1] === "Ontem" ? addDays(today, -1) : today
-    return { ...item, measuredAt: `${formatDate(date)}, ${relative[2]}` }
-  })
 }
 
 function formatDate(date: string) {
@@ -210,7 +170,7 @@ function greeting(date: Date) {
 }
 
 function normalizeAuditEntry(entry: AuditEntry): AuditEntry {
-  const migratedTime = entry.at.toLowerCase() === "agora" && entry.id > 1_000_000_000_000
+  const migratedTime = entry.at.toLowerCase() === "agora" && typeof entry.id === "number" && entry.id > 1_000_000_000_000
     ? new Date(entry.id).toISOString()
     : entry.at
   return { ...entry, at: migratedTime, category: entry.category ?? "Geral" }
@@ -234,29 +194,89 @@ function auditDateParts(entry: AuditEntry) {
 }
 
 export default function Home() {
-  const [view, setView] = useState<View>("dashboard")
+  const [settingsReady,setSettingsReady]=useState(false);
+  const [settings,setSettings]=useState<SystemSettings>(defaultSettings);
+  const [myAccount,setMyAccount]=useState(false);
+  const refreshSettings=async()=>{const r=await fetch("/api/settings",{cache:"no-store"});if(!r.ok)throw Error("Falha ao carregar parâmetros do sistema.");const d=await r.json();setSettings({...defaultSettings,...d.settings});setSettingsReady(true)};
+  const [requestedView, setView] = useState<View>("dashboard")
+  const [driverOpen, setDriverOpen] = useState(false)
   const [role, setRole] = useState<Role>("Administrativo")
   const [authUser, setAuthUser] = useState<AuthUser | null>(null)
+  useEffect(()=>{
+    if(!authUser)return;
+    const sync=async()=>{try{const r=await fetch("/api/auth/session",{cache:"no-store"});if(r.status===401){setAuthUser(null);return}if(r.ok){const {user}=await r.json();if(user&&JSON.stringify(user)!==JSON.stringify(authUser))setAuthUser(user)}}catch{}};
+    window.addEventListener("focus",sync);const timer=window.setInterval(sync,15000);return()=>{window.removeEventListener("focus",sync);clearInterval(timer)}
+  },[authUser]);
+  useEffect(()=>{
+   if(!authUser||authUser.mustChangePassword)return;
+   const refresh=()=>refreshSettings().catch(e=>{toast.error(e.message);setSettingsReady(true)});
+   void refresh();const timer=window.setInterval(refresh,30000);return()=>window.clearInterval(timer);
+  },[authUser?.id,authUser?.mustChangePassword]);
   const [authChecked, setAuthChecked] = useState(false)
-  const contractStore = useContracts(authChecked && authUser !== null)
-  const contracts = contractStore.contracts
+  const allowed=(k:string)=>!authUser?.mustChangePassword&&can(authUser,k)
+  const view=allowed(requestedView+".ver")?requestedView:NAV.find(n=>allowed(n.id+".ver"))?.id
+  const contractStore = useContracts(authChecked && allowed("contratos.ver"))
+  const contracts = allowed("contratos.ver")?contractStore.contracts:[]
   const [threshold, setThreshold] = useState(40)
   const [margin, setMargin] = useState(2)
-  const [piles, setPiles] = useState(() => normalizePileDates(PILES))
-  const [collections, setCollections] = useState(() => syncLegacyDemoCollections(COLLECTIONS.map(normalizeCollection)))
-  const [routes, setRoutes] = useState(ROUTES)
+  const [piles, setPiles] = useState<Pile[]>([])
+  const [yardReady, setYardReady] = useState(false)
+  const [yardError, setYardError] = useState("")
+  const yardRequest = useRef(0)
+  const yardWriting = useRef(false)
+  const yardOwner = useRef<string | null>(null)
+  const yardCanRead = can(authUser,"leiras.ver") && !authUser?.mustChangePassword
+  const yardCanHistory = can(authUser,"leiras.historico")
+  const refreshYard = async () => {
+    const owner = yardOwner.current
+    const sequence = ++yardRequest.current
+    const r = await fetch("/api/yard", { cache: "no-store" })
+    if (!r.ok) throw new Error("Não foi possível carregar o pátio do banco.")
+    const data = await r.json() as YardSnapshot
+    if (sequence !== yardRequest.current || owner !== yardOwner.current) return
+    setPiles(data.piles); setThreshold(data.threshold); setMargin(data.margin)
+    setYardError(""); setYardReady(true)
+  }
+  useEffect(() => {
+    yardOwner.current = authUser?.id ?? null; ++yardRequest.current
+    setPiles([]); setThreshold(40); setMargin(2); setYardError("")
+    if (!authUser || !yardCanRead) { setYardReady(true); return }
+    setYardReady(false)
+    let cancelled=false
+    const refresh=()=>{if(yardWriting.current)return;void refreshYard().catch(error=>{if(!cancelled)setYardError(error.message)})}
+    refresh(); const timer=window.setInterval(refresh,30000); window.addEventListener("focus",refresh)
+    return()=>{cancelled=true;++yardRequest.current;window.clearInterval(timer);window.removeEventListener("focus",refresh)}
+  },[authUser?.id,yardCanRead,yardCanHistory])
+  const writeYard=async(payload:YardAction)=>{
+    if(yardWriting.current)throw new Error("Aguarde a operação anterior.")
+    yardWriting.current=true; ++yardRequest.current
+    try {
+      const response=await fetch("/api/yard",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)})
+      if(!response.ok)throw new Error((await response.json().catch(()=>({}))).error??"Não foi possível salvar o pátio.")
+      try{await refreshYard()}catch{setYardError("Registro salvo. Recarregue a página para sincronizar o pátio.")}
+    }finally{yardWriting.current=false}
+  }
+  const [collections, setCollections] = useState<Collection[]>([])
+  const [routes, setRoutes] = useState<Route[]>([])
   const [configOpen, setConfigOpen] = useState(false)
   const [measureOpen, setMeasureOpen] = useState(false)
+  const [pileCreateOpen, setPileCreateOpen] = useState(false)
   const [collectionOpen, setCollectionOpen] = useState(false)
   const [collectionEditing, setCollectionEditing] = useState<Collection | "new" | null>(null)
+  const [weighingCollection, setWeighingCollection] = useState<Collection | null>(null)
   const [routeOpen, setRouteOpen] = useState(false)
   const [routeEditing, setRouteEditing] = useState<Route | "new" | null>(null)
-  const [audit, setAudit] = useState(INITIAL_AUDIT)
+  const [closures, setClosures] = useState<RouteClosure[]>([])
+  const [closingStop, setClosingStop] = useState<Collection | null>(null)
+  const [closingRoute, setClosingRoute] = useState<{ date: string; route: string } | null>(null)
+  const [audit, setAudit] = useState<AuditEntry[]>([])
   const [selectedPile, setSelectedPile] = useState(1)
+  const [historyPile, setHistoryPile] = useState<number | null>(null)
   const [acknowledgedAlerts, setAcknowledgedAlerts] = useState<string[]>([])
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null)
   const [currentTime, setCurrentTime] = useState(() => new Date())
   const [hydrated, setHydrated] = useState(false)
+  const [operationsReady, setOperationsReady] = useState(false)
 
   useEffect(() => {
     void fetch("/api/auth/session")
@@ -268,60 +288,91 @@ export default function Home() {
         if (result?.user) {
           setAuthUser(result.user)
           setRole(result.user.role)
+          if (result.user.role === "Motorista") setView("coletas")
         }
       })
       .finally(() => setAuthChecked(true))
   }, [])
 
+  // Reconhecimento de alertas e registros locais antigos não são um banco compartilhado.
+  // Não sobrescrevemos nem importamos automaticamente o pátio antigo.
   useEffect(() => {
     try {
-      const saved = window.localStorage.getItem("origem-mvp")
-      if (saved) {
-        const data = JSON.parse(saved)
-        // eslint-disable-next-line react-hooks/set-state-in-effect -- hidratação explícita do estado operacional local
-        setThreshold(data.threshold ?? 40); setMargin(data.margin ?? 2)
-        setPiles(normalizePileDates(data.piles ?? PILES))
-        setCollections(syncLegacyDemoCollections((data.collections ?? COLLECTIONS).map(normalizeCollection)))
-        setRoutes(data.routes ?? ROUTES)
-        setAudit((data.audit ?? INITIAL_AUDIT).map(normalizeAuditEntry))
-        setAcknowledgedAlerts(data.acknowledgedAlerts ?? [])
-      }
-    } catch {
-      window.localStorage.removeItem("origem-mvp")
-    } finally {
-      setHydrated(true)
-    }
+      const data=JSON.parse(window.localStorage.getItem("origem-preferencias-v1")??"{}")
+      setAudit(Array.isArray(data.audit)?data.audit.map(normalizeAuditEntry):[])
+      setAcknowledgedAlerts(Array.isArray(data.acknowledgedAlerts)?data.acknowledgedAlerts:[])
+    } catch { toast.error("Não foi possível ler as preferências locais.") }
+    setHydrated(true)
   }, [])
   useEffect(() => {
     if (!hydrated) return
-    window.localStorage.setItem("origem-mvp", JSON.stringify({ threshold, margin, piles, collections, routes, audit, acknowledgedAlerts }))
-  }, [hydrated, threshold, margin, piles, collections, routes, audit, acknowledgedAlerts])
+    try { window.localStorage.setItem("origem-preferencias-v1", JSON.stringify({ audit, acknowledgedAlerts })) }catch { /* dados do pátio permanecem no servidor */ }
+  }, [hydrated, audit, acknowledgedAlerts])
+  useEffect(() => {
+    if (!authChecked || !authUser || authUser.mustChangePassword || !hydrated) return
+    if(!can(authUser,"coletas.ver")&&!can(authUser,"pesagens.ver")){setCollections([]);setRoutes([]);setClosures([]);setOperationsReady(true);return}
+    let cancelled = false
+    const loadOperations = async () => {
+      try {
+        const response = await fetch("/api/operations")
+        if (!response.ok) throw new Error("Falha ao carregar rotas e coletas.")
+        const data = await response.json() as { collections: Collection[]; routes: Route[]; closures: RouteClosure[] }
+        if (!cancelled) { setCollections(data.collections.map(normalizeCollection)); setRoutes(data.routes); setClosures(data.closures); setOperationsReady(true) }
+      } catch (error) { if (!cancelled) toast.error(error instanceof Error ? error.message : "Falha ao carregar a operação.") }
+    }
+    void loadOperations()
+    return () => { cancelled = true }
+  }, [authChecked, authUser, hydrated])
+  useEffect(() => {
+    if (!operationsReady || !authUser || authUser.mustChangePassword || (!can(authUser,"coletas.ver")&&!can(authUser,"pesagens.ver"))) return
+    const refresh = async () => {
+      try {
+        const response = await fetch("/api/operations", { cache: "no-store" })
+        if (!response.ok) return
+        const data = await response.json() as { collections: Collection[]; routes: Route[]; closures: RouteClosure[] }
+        setCollections(data.collections.map(normalizeCollection))
+        setRoutes(data.routes)
+        setClosures(data.closures)
+      } catch { /* manter dados exibidos até a conexão voltar */ }
+    }
+    const timer = window.setInterval(() => void refresh(), 30_000)
+    return () => window.clearInterval(timer)
+  }, [operationsReady, authUser])
+  const writeOperations = async (payload: { collections?: Collection[]; routes?: Route[] }) => {
+    const response = await fetch("/api/operations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) })
+    if (!response.ok) throw new Error((await response.json() as { error?: string }).error ?? "Falha ao salvar no banco.")
+  }
   useEffect(() => {
     const timer = window.setInterval(() => setCurrentTime(new Date()), 60_000)
     return () => window.clearInterval(timer)
   }, [])
 
-  if (!hydrated || !authChecked) {
-    return <main className="app-boot" aria-busy="true" aria-label="Carregando Origem Gestão"><div className="app-boot-brand"><Image src={origemLogoUrl} alt="" width={76} height={76} unoptimized /><div><strong>Origem Gestão</strong><span>Sincronizando a operação</span></div></div><div className="app-boot-progress"><span /></div></main>
+  if (!hydrated || !authChecked || (authUser !== null && !authUser.mustChangePassword && (!operationsReady||!settingsReady||(!yardReady&&!yardError)))) {
+    return <main className="app-boot" aria-busy="true" aria-label="Carregando Origem Gestão"><div className="app-boot-brand"><Image src={origemLogoUrl} alt="" width={60} height={60} unoptimized /><div><strong>Origem Gestão</strong><span>Sincronizando a operação</span></div></div><div className="app-boot-progress"><span /></div></main>
   }
 
   if (!authUser) {
-    return <><LoginScreen onAuthenticated={(user) => { setAuthUser(user); setRole(user.role); setView("dashboard") }} /><Toaster richColors position="top-right" /></>
+    return <><LoginScreen onAuthenticated={(user) => { setAuthUser(user); setRole(user.role); setView(user.role === "Motorista" ? "coletas" : "dashboard") }} /><Toaster richColors position="top-right" /></>
   }
 
-  const isMaster = authUser.role === "Administrativo" && role === "Administrativo"
+  if(authUser.mustChangePassword)return <PasswordChange/>
 
-  const classify = (temp: number) => temp <= threshold ? "Revolver" : temp <= threshold + margin ? "Atenção" : "Estável"
+  if(myAccount)return <PasswordChange voluntary close={()=>setMyAccount(false)}/>
+
+  const isMaster = allowed("coletas.rotas")
+
+  const classify = (temp: number) => temperatureStatus(temp, threshold, margin)
   const todayKey = businessDateKey(currentTime)
-  const critical = piles.filter((p) => classify(p.temperature) === "Revolver")
-  const warning = piles.filter((p) => classify(p.temperature) === "Atenção")
-  const monitoredContracts = contracts.map((contract) => ({ ...contract, status: effectiveStatus(contract.storedStatus, contract.endDate, currentTime) }))
+  const visiblePiles=allowed("leiras.ver")?piles:[]
+  const critical = visiblePiles.filter((p) => !p.unmeasured && (classify(p.temperature) === "Fora da faixa"||pileTurningOverdue(p,settings.alerts.pileTurningDays,currentTime)))
+  const monitoredContracts = contracts.map((contract) => ({ ...contract, status: effectiveStatus(contract.storedStatus, contract.endDate, currentTime,settings.alerts.contractDays) }))
   const expiring = monitoredContracts.filter((c) => c.status === "expiring" || c.status === "expired")
-  const pending = collections.filter((c) => c.status === "Pendente")
-  const alertPiles = [...critical, ...warning]
+  const liveCollections = (allowed("coletas.ver")||allowed("pesagens.ver")?collections:[]).map((item) => migrateCollection(item, currentTime,settings.alerts.collectionToleranceMinutes))
+  const pending = liveCollections.filter((c) => c.status === "Atrasada")
+  const alertPiles = critical
   const alertKeys = {
     contratos: expiring.map((contract) => alertKey("contrato", contract.id, `${contract.status}-${contract.endDate}`)),
-    leiras: alertPiles.map((pile) => alertKey("leira", pile.id, `${pile.temperature}-${threshold}`)),
+    leiras: alertPiles.map((pile) => alertKey("leira", pile.id, `${pile.temperature}-${threshold}-${margin}-${pile.turnedAt}-${settings.alerts.pileTurningDays}`)),
     coletas: pending.map((collection) => alertKey("coleta", collection.id, `${collection.status}-${collection.note}`)),
   }
   const acknowledged = new Set(acknowledgedAlerts)
@@ -334,9 +385,9 @@ export default function Home() {
   }
 
   const registerAudit = (action: string, detail: string, category: AuditCategory = "Geral") => setAudit((items) => [{ id: Date.now(), action, detail, user: `${authUser.displayName} (${role})`, at: new Date().toISOString(), category }, ...items])
-  const markAlertsRead = (keys: string[]) => setAcknowledgedAlerts((current) => Array.from(new Set([...current, ...keys])))
+  const markAlertsRead = (keys: string[]) => allowed("alertas.reconhecer") && setAcknowledgedAlerts((current) => Array.from(new Set([...current, ...keys])))
   const navigate = (nextView: View) => {
-    if (nextView === "auditoria" && !isMaster) return
+    if(!allowed(nextView+".ver"))return
     const expiringReminderKeys = expiring.flatMap((contract, index) => contract.status === "expiring" ? [alertKeys.contratos[index]] : [])
     if (nextView === "alertas") markAlertsRead([...expiringReminderKeys, ...alertKeys.leiras, ...alertKeys.coletas])
     if (nextView === "contratos") markAlertsRead(expiringReminderKeys)
@@ -345,81 +396,135 @@ export default function Home() {
     setView(nextView)
   }
 
-  const changeRoleView = (nextRole: Role) => {
-    if (authUser.role !== "Administrativo" && nextRole === "Administrativo") return
-    setRole(nextRole)
-    if (nextRole === "Gestor" && view === "auditoria") setView("dashboard")
-  }
   const logout = async () => {
     await fetch("/api/auth/logout", { method: "POST" }).catch(() => null)
     setAuthUser(null)
+    setOperationsReady(false)
     setRole("Administrativo")
     setView("dashboard")
     toast.success("Sessão encerrada.")
   }
 
-  const openMeasure = (id: number) => { setSelectedPile(id); setMeasureOpen(true) }
-  const saveConfig = (event: FormEvent<HTMLFormElement>) => {
+  const addPile = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!allowed("leiras.criar")) return
+    const data = new FormData(event.currentTarget)
+    const id = Number(data.get("pileNumber")); const name = String(data.get("pileName") ?? "").trim()
+    const temperature = String(data.get("initialTemperature") ?? "").trim(); const humidity = String(data.get("initialHumidity") ?? "").trim()
+    if (Boolean(temperature) !== Boolean(humidity)) return toast.error("Preencha temperatura e umidade juntas, ou deixe ambas em branco.")
+    const reading = temperature && humidity ? { temperature: Number(temperature), humidity: Number(humidity), observation: "Medição inicial no cadastro da leira" } : undefined
+    try {
+      await writeYard({action:"create",id,name,reading})
+      setPileCreateOpen(false); toast.success(`Leira ${id} adicionada.`)
+    } catch (error) { toast.error(error instanceof Error ? error.message : "Falha ao cadastrar leira.") }
+  }
+  const openMeasure = (id: number) => { if(!allowed("leiras.medir"))return;setSelectedPile(id); setMeasureOpen(true) }
+  const saveConfig = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault(); const form = new FormData(event.currentTarget)
-    if (!isMaster) return toast.error("Somente o Administrativo pode alterar a regra de temperatura.")
+    if (!allowed("leiras.regra")) return
     const limit = Number(form.get("threshold")); const proximity = Number(form.get("margin"))
     const reason = String(form.get("reason")).trim()
-    if (limit < 20 || limit > 80 || proximity < 0 || proximity > 15) return toast.error("Revise os valores informados.")
+    if (!Number.isFinite(limit) || !Number.isFinite(proximity) || limit < 20 || limit > 80 || proximity < 0 || proximity > 15) return toast.error("Revise os valores informados.")
     if (!reason) return toast.error("Informe a justificativa da alteração.")
-    setThreshold(limit); setMargin(proximity); setConfigOpen(false); registerAudit("Regra de temperatura atualizada", `${limit}°C, margem ${proximity}°C — ${reason}`, "Configuração"); toast.success("Regra de temperatura atualizada.")
+    try { await writeYard({action:"rule",threshold:limit,margin:proximity,reason}); setConfigOpen(false); toast.success("Regra de temperatura atualizada.") }catch(error){toast.error(error instanceof Error?error.message:"Falha ao salvar a regra.")}
   }
-  const addMeasurement = (event: FormEvent<HTMLFormElement>) => {
+  const addMeasurement = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault(); const form = new FormData(event.currentTarget)
+    if(!allowed("leiras.medir"))return;
     const temperature = Number(form.get("temperature")); const humidity = Number(form.get("humidity"))
-    setPiles((all) => all.map((p) => p.id === selectedPile ? { ...p, temperature, humidity, measuredAt: businessDateTime() } : p))
-    setMeasureOpen(false); registerAudit("Medição registrada", `Leira ${selectedPile}: ${temperature}°C e ${humidity}% de umidade`, "Leiras"); toast.success(`Medição da leira ${selectedPile} registrada.`)
+    const observation = String(form.get("observation") ?? "").trim()
+    if (!Number.isFinite(temperature) || temperature < 0 || temperature > 100 || !Number.isFinite(humidity) || humidity < 0 || humidity > 100) return toast.error("Confira os valores da medição.")
+    try { await writeYard({action:"measure",id:selectedPile,reading:{temperature,humidity,observation}}); setMeasureOpen(false); toast.success(`Medição da leira ${selectedPile} registrada.`) }catch(error){toast.error(error instanceof Error?error.message:"Falha ao registrar medição.")}
   }
-  const saveCollection = (event: FormEvent<HTMLFormElement>) => {
+  const saveCollection = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault(); const form = new FormData(event.currentTarget)
-    const client = String(form.get("collectionClient")).trim()
+    const client = String(form.get("collectionClient") ?? "").trim()
+    const linkedContract = contracts.find((item) => item.id === form.get("collectionContractId"))
     const date = String(form.get("collectionDate")).trim()
     const time = String(form.get("collectionTime")).trim()
-    const route = String(form.get("collectionRoute")).trim()
-    const rawWeight = String(form.get("collectionWeight")).trim()
-    const weight = rawWeight ? Number(rawWeight) : null
-    const status = String(form.get("collectionStatus")) as Collection["status"]
+    const previous = collectionEditing && collectionEditing !== "new" ? collectionEditing : null
+    const route = previous?.route ?? ""
+    const status = (collectionEditing && collectionEditing !== "new" && collectionEditing.status === "Realizada" ? "Realizada" : "Agendada") as Collection["status"]
     const note = String(form.get("collectionNote")).trim()
-    const bombs = Number(form.get("collectionBombs"))
-    const bombType = String(form.get("collectionBombType")).trim()
+    const bombs = previous?.bombs ?? 0
+    const bombType = previous?.bombType ?? ""
     const address = String(form.get("collectionAddress")).trim()
     const contactName = String(form.get("collectionContact")).trim()
     const whatsapp = String(form.get("collectionWhatsapp")).replace(/\D/g, "")
     const accessInstructions = String(form.get("collectionAccess")).trim()
-    const recurrence = String(form.get("collectionRecurrence")) as Collection["recurrence"]
-    if (!client || !date || !time || !route || !status || !bombs || !bombType || !address) return toast.error("Preencha os dados obrigatórios da coleta.")
-    if (status === "Realizada" && (!weight || weight <= 0)) return toast.error("Informe o peso para concluir a coleta como realizada.")
-    if (status === "Pendente" && !note) return toast.error("Informe na observação por que a coleta ficou pendente.")
-    const updated: Collection = { id: collectionEditing === "new" || !collectionEditing ? Date.now() : collectionEditing.id, client, when: `${formatDate(date)}, ${time}`, date, time, route, bombs, bombType, address, contactName, whatsapp, accessInstructions, recurrence, weight, status, note }
+    const recurrence = collectionEditing && collectionEditing !== "new" ? collectionEditing.recurrence : "Não repetir"
+    if (!client || !date || !time || !status || !address) return toast.error("Preencha os dados obrigatórios da coleta.")
+
+    const weight = status === "Realizada" && collectionEditing && collectionEditing !== "new" ? collectionEditing.weight : null
+    const updated: Collection = { ...(collectionEditing && collectionEditing !== "new" ? collectionEditing : {}), id: collectionEditing === "new" || !collectionEditing ? Date.now() : collectionEditing.id, client, contractId: linkedContract?.id ?? (String(form.get("collectionContractId")||"").replace(/^legacy$/,"") || previous?.contractId), clientDocument: linkedContract?.document ?? previous?.clientDocument, when: `${formatDate(date)}, ${time}`, date, time, route, bombs, bombType, address, contactName, whatsapp, accessInstructions, recurrence, weight, status, note, outcome: collectionEditing && collectionEditing !== "new" ? collectionEditing.outcome : undefined }
     if (collectionEditing === "new") {
       const dates = recurrenceDates(date, recurrence)
       const generated = dates.map((generatedDate, index) => ({ ...updated, id: updated.id + index, date: generatedDate, when: `${formatDate(generatedDate)}, ${time}` }))
+      try { await writeOperations({ collections: generated }) } catch (error) { return toast.error(error instanceof Error ? error.message : "Falha ao salvar coletas.") }
       setCollections((all) => [...all, ...generated]); registerAudit("Coleta programada", `${client} — ${recurrence}`, "Coletas"); toast.success(dates.length > 1 ? `${dates.length} coletas programadas pela recorrência.` : "Nova coleta adicionada.")
     } else {
+      try { await writeOperations({ collections: [updated] }) } catch (error) { return toast.error(error instanceof Error ? error.message : "Falha ao salvar coleta.") }
       setCollections((all) => all.map((collection) => collection.id === updated.id ? updated : collection)); registerAudit("Coleta atualizada", `${client} — ${status}`, "Coletas"); toast.success("Coleta atualizada.")
     }
     setCollectionOpen(false); setCollectionEditing(null)
   }
-  const turn = (id: number) => {
-    setPiles((all) => all.map((p) => p.id === id ? { ...p, turnedAt: formatDate(businessDateKey()).slice(0, 5) } : p))
-    registerAudit("Revolvimento registrado", `Leira ${id}`, "Leiras"); toast.success(`Revolvimento da leira ${id} registrado.`)
+  const saveWeighing = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!weighingCollection || !collections.some((item) => item.id === weighingCollection.id && item.status === "Realizada")) return toast.error("Coleta não encontrada ou ainda não realizada.")
+    const weight = Number(new FormData(event.currentTarget).get("weight"))
+    if (!Number.isFinite(weight) || weight <= 0) return toast.error("Informe um peso maior que zero.")
+    try { await writeOperations({ collections: [{ ...weighingCollection, weight }] }) }
+    catch (error) { return toast.error(error instanceof Error ? error.message : "Falha ao salvar peso.") }
+    setCollections((items) => items.map((item) => item.id === weighingCollection.id ? { ...item, weight } : item))
+    registerAudit("Pesagem registrada", `${weighingCollection.client} — ${formatDate(weighingCollection.date)} — ${weight} kg`, "Coletas")
+    setWeighingCollection(null)
+    toast.success("Peso da coleta registrado.")
   }
-  const saveRoute = (event: FormEvent<HTMLFormElement>) => {
+  const changeCollectionStatus = async (item: Collection, outcome: string, note: string, weight: number | null,reason?:string) => {
+    try {
+      const response = await fetch("/api/operations", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: item.id, outcome, weight, note: note.trim(),reason }) })
+      const result = await response.json() as { collection?: Collection; error?: string }
+      if (!response.ok || !result.collection) throw new Error(result.error ?? "Falha ao atualizar coleta.")
+      setCollections((items) => items.map((current) => current.id === item.id ? result.collection! : current))
+      setClosures((items) => items.filter((closure) => closure.id !== `${item.date}:${item.route}`))
+      setClosingStop(null)
+      registerAudit("Coleta encerrada", `${item.client} — ${outcome === "com_coleta" ? `${weight} kg` : note}`, "Coletas")
+      toast.success("Coleta encerrada e registrada no histórico de Coletas.")
+    } catch (error) { toast.error(error instanceof Error ? error.message : "Falha ao atualizar coleta.") }
+  }
+  const finishRoute = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!closingRoute) return
+    const note = String(new FormData(event.currentTarget).get("closureNote") ?? "").trim()
+    if (note.length < 3) return toast.error("Informe uma observação para fechar a rota.")
+    try {
+      const response = await fetch("/api/operations/closures", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ date: closingRoute.date, route: closingRoute.route, note }) })
+      const data = await response.json() as { closure?: RouteClosure; error?: string }
+      if (!response.ok || !data.closure) throw new Error(data.error ?? "Falha ao fechar rota.")
+      setClosures((items) => [...items.filter((item) => item.id !== data.closure!.id), data.closure!])
+      setClosingRoute(null)
+      toast.success("Rota fechada com observação.")
+    } catch (error) { toast.error(error instanceof Error ? error.message : "Falha ao fechar rota.") }
+  }
+  const turn = async (id: number) => {
+    if(!allowed("leiras.revolver"))return
+    try { await writeYard({action:"turn",id});toast.success(`Revolvimento da leira ${id} registrado.`) }catch(error){toast.error(error instanceof Error?error.message:"Falha ao registrar revolvimento.")}
+  }
+  const saveRoute = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault(); const form = new FormData(event.currentTarget)
     const name = String(form.get("routeName")).trim()
     const area = String(form.get("routeArea")).trim()
     const day = String(form.get("routeDay")).trim()
     if (!name || !area || !day) return toast.error("Preencha todos os dados da rota.")
     if (routeEditing === "new") {
-      setRoutes((all) => [...all, { id: Date.now(), name, area, day }])
+      const route = { id: Date.now(), name, area, day }
+      try { await writeOperations({ routes: [route] }) } catch (error) { return toast.error(error instanceof Error ? error.message : "Falha ao salvar rota.") }
+      setRoutes((all) => [...all, route])
       registerAudit("Rota criada", name, "Rotas")
       toast.success("Nova rota adicionada.")
     } else if (routeEditing) {
       const oldName = routeEditing.name
+      try { await writeOperations({ routes: [{ id: routeEditing.id, name, area, day }], collections: collections.filter((item) => item.route === oldName).map((item) => ({ ...item, route: name })) }) } catch (error) { return toast.error(error instanceof Error ? error.message : "Falha ao atualizar rota.") }
       setRoutes((all) => all.map((route) => route.id === routeEditing.id ? { ...route, name, area, day } : route))
       setCollections((all) => all.map((collection) => collection.route === oldName ? { ...collection, route: name } : collection))
       registerAudit("Rota atualizada", `${oldName} → ${name}`, "Rotas")
@@ -427,42 +532,46 @@ export default function Home() {
     }
     setRouteEditing(null)
   }
-  const confirmDeletion = () => {
-    if (!deleteTarget || !isMaster) return
+  const confirmDeletion = async () => {
+    if (!deleteTarget || !allowed(({leira:"leiras.excluir",coleta:"coletas.excluir",rota:"coletas.excluir_rota"})[deleteTarget.kind])) return
     if (deleteTarget.kind === "coleta") {
+      const response = await fetch("/api/operations", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: "collection", id: deleteTarget.id }) })
+      if (!response.ok) return toast.error("Falha ao excluir coleta.")
       setCollections((all) => all.filter((collection) => collection.id !== deleteTarget.id))
       registerAudit("Coleta excluída", deleteTarget.label, "Coletas")
     }
     if (deleteTarget.kind === "rota") {
+      const response = await fetch("/api/operations", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: "route", id: deleteTarget.id }) })
+      if (!response.ok) return toast.error("Falha ao excluir rota.")
+      try { await writeOperations({ collections: collections.filter((item) => item.route === deleteTarget.label).map((item) => ({ ...item, route: "Sem rota definida" })) }) } catch (error) { return toast.error(error instanceof Error ? error.message : "Falha ao atualizar coletas.") }
       setRoutes((all) => all.filter((route) => route.id !== deleteTarget.id))
       setCollections((all) => all.map((collection) => collection.route === deleteTarget.label ? { ...collection, route: "Sem rota definida" } : collection))
       registerAudit("Rota excluída", `${deleteTarget.label} — coletas vinculadas ficaram sem rota`, "Rotas")
     }
     if (deleteTarget.kind === "leira") {
-      setPiles((all) => all.filter((pile) => pile.id !== deleteTarget.id))
-      registerAudit("Leira excluída", `Leira ${deleteTarget.label}`, "Leiras")
+      try { await writeYard({action:"delete",id:deleteTarget.id,confirmed:true}) }catch(error){return toast.error(error instanceof Error?error.message:"Falha ao excluir leira.")}
     }
     toast.success(`${deleteTarget.kind === "leira" ? "Leira" : deleteTarget.kind === "rota" ? "Rota" : "Coleta"} excluída.`)
     setDeleteTarget(null)
   }
 
   return (
-    <SidebarProvider>
+    <SettingsProvider value={{settings,refresh:refreshSettings}}><Access.Provider value={allowed}><SidebarProvider>
       <Sidebar collapsible="icon" className="border-r-0">
         <SidebarHeader className="p-4 group-data-[collapsible=icon]:p-2">
-          <div className="brand-box">
-            <Image src={origemLogoUrl} alt="Logo da Origem Compostagem" width={76} height={76} className="brand-logo" unoptimized />
+          <button type="button" className="brand-box text-left" aria-label="Ir para Visão geral" disabled={!allowed("dashboard.ver")} onClick={() => navigate("dashboard")}>
+            <Image src={origemLogoUrl} alt="Logo da Origem Compostagem" width={60} height={60} className="brand-logo" unoptimized />
             <div className="min-w-0 group-data-[collapsible=icon]:hidden">
               <p className="font-display text-xl font-bold leading-none text-[#2F241D]">Origem Gestão</p>
-              <p className="mt-1 text-xs font-medium text-[#7A6255]">Central operacional</p>
+              
             </div>
-          </div>
+          </button>
         </SidebarHeader>
         <SidebarContent>
           <SidebarGroup>
             <SidebarGroupLabel className="text-[#8A7568]">Operação</SidebarGroupLabel>
             <SidebarGroupContent><SidebarMenu>
-              {NAV.filter((item) => isMaster || item.id !== "auditoria").map(({ id, label, icon: Icon }) => <SidebarMenuItem key={id}>
+              {NAV.filter(item=>allowed(item.id+".ver")).map(({ id, label, icon: Icon }) => <SidebarMenuItem key={id}>
                 <SidebarMenuButton tooltip={label} isActive={view === id} onClick={() => navigate(id)} className="nav-button">
                   <Icon /><span>{label}</span>
                 </SidebarMenuButton>
@@ -471,12 +580,7 @@ export default function Home() {
             </SidebarMenu></SidebarGroupContent>
           </SidebarGroup>
         </SidebarContent>
-        <SidebarFooter className="p-4 group-data-[collapsible=icon]:p-2">
-          <div className="sidebar-status group-data-[collapsible=icon]:hidden">
-            <span className="status-live" />
-            <div><strong>Sessão protegida</strong><small>{authUser.displayName} • {authUser.role}</small></div>
-          </div>
-        </SidebarFooter>
+
       </Sidebar>
 
       <SidebarInset className="min-w-0 bg-[#FFFAF2]">
@@ -486,35 +590,57 @@ export default function Home() {
             <p className="hidden text-xs text-[#806F64] sm:block">{headerDate(currentTime)}</p>
           </div></div>
           <div className="app-header-actions flex items-center gap-3">
-            <Select value={role} onValueChange={(v) => changeRoleView(v as Role)}>
-              <SelectTrigger className="w-[190px] border-[#E8DCCB] bg-white" aria-label="Visualizar perfil"><Users className="size-4 text-[#D7662C]" /><SelectValue /></SelectTrigger>
-              <SelectContent position="popper" align="end"><SelectItem value="Gestor">Visão Gestor</SelectItem>{authUser.role === "Administrativo" && <SelectItem value="Administrativo">Visão Administrativo</SelectItem>}</SelectContent>
-            </Select>
-            <div className="account-chip"><span>{authUser.displayName.slice(0, 2).toUpperCase()}</span><div><strong>{authUser.displayName}</strong><small>@{authUser.username}</small></div></div>
-            <Button size="icon" variant="outline" aria-label="Sair do sistema" title="Sair do sistema" onClick={() => void logout()}><LogOut /></Button>
+            <span className="account-chip"><strong>{authUser.displayName}</strong></span>
+            <Button size="sm" variant="outline" aria-label="Sair do sistema" onClick={() => void logout()}><LogOut />Sair</Button>
           </div>
         </header>
 
         <div className="mx-auto w-full max-w-[1440px] p-4 md:p-8">
-          {view === "dashboard" && <Dashboard contracts={monitoredContracts} piles={piles} collections={collections} today={todayKey} currentTime={currentTime} threshold={threshold} classify={classify} expiring={expiring} pending={pending} critical={critical} go={navigate} measure={openMeasure} />}
-          {authUser.mustChangePassword && <div className="password-notice"><LockKeyhole /><div><strong>Senha inicial em uso</strong><p>Altere a credencial padrão antes de liberar o sistema para o cliente.</p></div></div>}
-          {view === "contratos" && <ContractWorkspace store={contractStore} actor={authUser.displayName} canArchive={isMaster} onAudit={(action, detail) => registerAudit(action, detail, "Contratos")} />}
-          {view === "leiras" && <PilesView piles={piles} threshold={threshold} margin={margin} canManage={isMaster} classify={classify} config={() => setConfigOpen(true)} measure={openMeasure} turn={turn} remove={(pile) => setDeleteTarget({ kind: "leira", id: pile.id, label: String(pile.id) })} />}
-          {view === "coletas" && <CollectionsView key={todayKey} today={todayKey} collections={collections} routes={routes} canManage={isMaster} manageRoutes={() => { setRouteEditing(null); setRouteOpen(true) }} addCollection={() => { setCollectionEditing("new"); setCollectionOpen(true) }} editCollection={(collection) => { setCollectionEditing(collection); setCollectionOpen(true) }} removeCollection={(collection) => setDeleteTarget({ kind: "coleta", id: collection.id, label: collection.client })} />}
+          {yardError && yardCanRead && <div role="alert" className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800"><span>{yardError}</span><Button variant="outline" size="sm" onClick={()=>void refreshYard().catch(error=>setYardError(error.message))}>Tentar novamente</Button></div>}
+          {view === "dashboard" && <Dashboard contracts={monitoredContracts} piles={visiblePiles} collections={liveCollections} today={todayKey} currentTime={currentTime} threshold={threshold} margin={margin} classify={classify} expiring={expiring} pending={pending} critical={critical} go={navigate} measure={openMeasure} />}
+          {view === "contratos" && <ContractWorkspace collections={liveCollections} store={contractStore} actor={authUser.displayName} canArchive={allowed("contratos.arquivar")} canDeletePermanently={canDeleteContract(authUser)} onAudit={(action, detail) => registerAudit(action, detail, "Contratos")} />}
+          {view === "leiras" && yardReady && <PilesView piles={piles} threshold={threshold} margin={margin} canManage={allowed("leiras.regra")} add={() => setPileCreateOpen(true)} classify={classify} config={() => setConfigOpen(true)} measure={openMeasure} history={setHistoryPile} turn={turn} remove={(pile) => setDeleteTarget({ kind: "leira", id: pile.id, label: String(pile.id) })} />}
+          {view === "coletas" && <CollectionsView collections={liveCollections} canManage={allowed("coletas.excluir")} driver={!allowed("coletas.historico")} addCollection={() => { setCollectionEditing("new"); setCollectionOpen(true) }} editCollection={(collection) => { setCollectionEditing(collection); setCollectionOpen(true) }} removeCollection={(collection) => setDeleteTarget({ kind: "coleta", id: collection.id, label: collection.client })} /> }
+          {view === "pesagens" && <WeighingsView collections={liveCollections} weigh={setClosingStop} />}
           {view === "alertas" && <AlertsView expiring={expiring} piles={alertPiles} pending={pending} acknowledged={acknowledged} keys={alertKeys} classify={classify} go={navigate} />}
-          {view === "impacto" && <ImpactView />}
+          {!view && <p>Nenhum módulo autorizado. Solicite acesso ao Suporte.</p>}
           {view === "auditoria" && <AuditView entries={audit} />}
+          {view === "configuracoes" && <UserSettings actorRole={authUser.role} config={()=>setConfigOpen(true)} onChange={async () => { const response = await fetch("/api/auth/session"); if (response.ok) { const result = await response.json(); setAuthUser(result.user); } }} />}
         </div>
       </SidebarInset>
 
-      <ConfigDialog open={configOpen} close={setConfigOpen} threshold={threshold} margin={margin} save={saveConfig} />
-      <MeasureDialog open={measureOpen} close={setMeasureOpen} pile={selectedPile} save={addMeasurement} />
-      {collectionOpen && <CollectionDialog open={collectionOpen} close={(value) => { setCollectionOpen(value); if (!value) setCollectionEditing(null) }} collection={collectionEditing} routes={routes} contracts={contracts} defaultDate={todayKey} save={saveCollection} />}
-      <RouteDialog open={routeOpen} close={setRouteOpen} routes={routes} collections={collections} canManage={isMaster} editing={routeEditing} setEditing={setRouteEditing} save={saveRoute} remove={(route) => setDeleteTarget({ kind: "rota", id: route.id, label: route.name })} />
+      <ConfigDialog key={`${configOpen}-${threshold}-${margin}`} open={configOpen && allowed("leiras.regra")} close={setConfigOpen} threshold={threshold} margin={margin} save={saveConfig} />
+      <DriverAccountDialog open={driverOpen} close={() => setDriverOpen(false)} />
+      <AddPileDialog key={`${pileCreateOpen}-${piles.map((pile) => pile.id).join("-")}`} open={pileCreateOpen && allowed("leiras.criar")} close={() => setPileCreateOpen(false)} suggestedNumber={nextPileNumber(piles)} save={addPile} />
+      <MeasureDialog open={measureOpen && allowed("leiras.medir")} close={setMeasureOpen} pile={selectedPile} save={addMeasurement} />
+      <PileHistoryDialog pile={allowed("leiras.historico")?piles.find((pile) => pile.id === historyPile):undefined} close={() => setHistoryPile(null)} measure={(id) => { setHistoryPile(null); openMeasure(id) }} />
+      {collectionOpen && allowed(collectionEditing==="new"?"coletas.criar":"coletas.editar") && <CollectionDialog open={collectionOpen} close={(value) => { setCollectionOpen(value); if (!value) setCollectionEditing(null) }} collection={collectionEditing} routes={routes} contracts={contracts} defaultDate={todayKey} save={saveCollection} />}
+      <CollectionFinishDialog collection={allowed("pesagens.baixar")?closingStop:null} close={() => setClosingStop(null)} save={changeCollectionStatus} />
+      <Dialog open={closingRoute !== null&&allowed("coletas.fechar_rota")} onOpenChange={(open) => !open && setClosingRoute(null)}><DialogContent><form onSubmit={finishRoute}><DialogHeader><DialogTitle>Fechar rota — {closingRoute?.route}</DialogTitle><DialogDescription>Confirme o fechamento da rota de {closingRoute && formatDate(closingRoute.date)}. Todas as paradas devem ter resultado e observação.</DialogDescription></DialogHeader><div className="my-5"><Field id="closureNote" label="Observação de fechamento"><Textarea id="closureNote" name="closureNote" required minLength={3} placeholder="Ex.: Rota concluída; uma parada sem entrega por cliente ausente." /></Field></div><DialogFooter><Button type="button" variant="outline" onClick={() => setClosingRoute(null)}>Cancelar</Button><Button type="submit">Fechar rota</Button></DialogFooter></form></DialogContent></Dialog>
+      <Dialog open={weighingCollection !== null&&allowed("pesagens.corrigir")} onOpenChange={(open) => !open && setWeighingCollection(null)}><DialogContent><form onSubmit={saveWeighing}><DialogHeader><DialogTitle>Registrar pesagem</DialogTitle><DialogDescription>{weighingCollection?.client} • {weighingCollection && formatDate(weighingCollection.date)}. O peso ficará vinculado a esta coleta.</DialogDescription></DialogHeader><div className="my-5 space-y-2"><Label htmlFor="weighingWeight">Peso coletado (kg)</Label><Input id="weighingWeight" name="weight" type="number" min="0.001" step="any" defaultValue={weighingCollection?.weight ?? ""} required /></div><DialogFooter><Button type="button" variant="outline" onClick={() => setWeighingCollection(null)}>Cancelar</Button><Button type="submit">Salvar pesagem</Button></DialogFooter></form></DialogContent></Dialog>
+      <RouteDialog open={routeOpen&&allowed("coletas.rotas")} close={setRouteOpen} routes={routes} collections={liveCollections} canManage={allowed("coletas.excluir_rota")} editing={routeEditing} setEditing={setRouteEditing} save={saveRoute} remove={(route) => setDeleteTarget({ kind: "rota", id: route.id, label: route.name })} />
       <AlertDialog open={deleteTarget !== null} onOpenChange={(open) => !open && setDeleteTarget(null)}><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Excluir {deleteTarget?.kind === "leira" ? "esta leira" : deleteTarget?.kind === "rota" ? "esta rota" : "esta coleta"}?</AlertDialogTitle><AlertDialogDescription>{deleteTarget?.kind === "rota" ? "As coletas vinculadas permanecerão registradas, mas ficarão sem rota definida." : "Esta ação remove o registro operacional e não poderá ser desfeita."}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Cancelar</AlertDialogCancel><AlertDialogAction variant="destructive" onClick={confirmDeletion}><Trash2 />Excluir</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
       <Toaster richColors position="top-right" />
-    </SidebarProvider>
+    </SidebarProvider></Access.Provider></SettingsProvider>
   )
+}
+
+function DriverAccountDialog({ open, close }: { open: boolean; close: () => void }) {
+  const [saving, setSaving] = useState(false)
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setSaving(true)
+    try {
+      const form = new FormData(event.currentTarget)
+      const response = await fetch("/api/users", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ displayName: form.get("displayName"), username: form.get("username"), password: form.get("password") }) })
+      const result = await response.json() as { error?: string }
+      if (!response.ok) throw new Error(result.error ?? "Não foi possível criar o motorista.")
+      toast.success("Motorista cadastrado. Entregue as credenciais por um canal seguro.")
+      close()
+    } catch (error) { toast.error(error instanceof Error ? error.message : "Falha ao cadastrar motorista.") }
+    finally { setSaving(false) }
+  }
+  return <Dialog open={open} onOpenChange={(value) => !value && close()}><DialogContent><form onSubmit={submit}><DialogHeader><DialogTitle>Cadastrar motorista</DialogTitle><DialogDescription>O motorista acessa somente Coletas. Use uma senha exclusiva com pelo menos 12 caracteres.</DialogDescription></DialogHeader><div className="my-5 space-y-4"><Field id="driverName" label="Nome"><Input id="driverName" name="displayName" required /></Field><Field id="driverUsername" label="Usuário"><Input id="driverUsername" name="username" minLength={3} autoComplete="off" required /></Field><Field id="driverPassword" label="Senha"><Input id="driverPassword" name="password" type="password" minLength={12} autoComplete="new-password" required /></Field></div><DialogFooter><Button type="button" variant="outline" onClick={close}>Cancelar</Button><Button type="submit" disabled={saving}>{saving ? "Cadastrando..." : "Criar acesso"}</Button></DialogFooter></form></DialogContent></Dialog>
 }
 
 function LoginScreen({ onAuthenticated }: { onAuthenticated: (user: AuthUser) => void }) {
@@ -570,44 +696,44 @@ function LoginScreen({ onAuthenticated }: { onAuthenticated: (user: AuthUser) =>
 }
 
 function Heading({ eyebrow, title, description, action }: { eyebrow: string; title: string; description: string; action?: ReactNode }) {
-  return <div className="mb-7 flex flex-col justify-between gap-4 sm:flex-row sm:items-end"><div>
-    <p className="mb-2 text-xs font-bold uppercase tracking-[.2em] text-forest-700">{eyebrow}</p>
-    <h1 className="font-display text-3xl font-bold tracking-tight text-forest-950 md:text-4xl">{title}</h1>
-    <p className="mt-2 max-w-2xl text-base text-stone-600">{description}</p>
-  </div>{action}</div>
+  return action ? <div className="mb-5 flex flex-wrap justify-end gap-3">{action}</div> : null
 }
 
-function Metric({ icon: Icon, label, value, detail, tone }: { icon: LucideIcon; label: string; value: number; detail: string; tone: string }) {
+function Metric({ icon: Icon, label, value, detail, tone }: { icon: LucideIcon; label: string; value: number | string; detail: string; tone: string }) {
   return <article className="metric"><div className={`metric-icon ${tone}`}><Icon /></div><div>
     <p className="text-sm font-medium text-stone-500">{label}</p><p className="mt-1 font-display text-3xl font-bold text-forest-950">{value}</p><p className="mt-1 text-xs text-stone-500">{detail}</p>
   </div></article>
 }
 
-function Dashboard({ contracts, piles, collections, today: todayKey, currentTime, threshold, classify, expiring, pending, critical, go, measure }: {
-  contracts: Contract[]; piles: Pile[]; collections: Collection[]; today: string; currentTime: Date; threshold: number; classify: (n: number) => string;
+function Dashboard({ contracts, piles, collections, today: todayKey, currentTime, threshold, margin, classify, expiring, pending, critical, go, measure }: {
+  contracts: Contract[]; piles: Pile[]; collections: Collection[]; today: string; currentTime: Date; threshold: number; margin: number; classify: (n: number) => string;
   expiring: Contract[]; pending: Collection[]; critical: Pile[];
   go: (v: View) => void; measure: (id: number) => void
 }) {
+  const allowed=useAccess();
   const today = collections.filter((collection) => collection.date === todayKey)
   const done = today.filter((collection) => collection.status === "Realizada").length
+  const {settings}=useSystemSettings();
+  const { totalKg, avoidedGasKg } = environmentalMetrics(collections,settings.environmental)
+  const formatKg = (value: number) => `${value.toLocaleString("pt-BR", { maximumFractionDigits: 2 })} kg`
   const progress = today.length ? Math.round((done / today.length) * 100) : 0
   return <>
-    <section className="overview-hero"><div className="relative z-10"><Badge className="mb-5 border-white/20 bg-white/10 text-white">{weekdayName(currentTime)} • Operação de hoje</Badge><h1>{greeting(currentTime)}<br /><span>A operação começa aqui.</span></h1><p>Prioridades, coletas, contratos e pátio em uma visão clara para decidir rápido.</p><div className="mt-6 flex flex-wrap gap-2"><Button className="bg-white text-[#B94E20] hover:bg-[#FFF4DF]" onClick={() => go("coletas")}><Truck />Abrir agenda</Button><Button className="border border-white/25 bg-white/10 text-white hover:bg-white/20" onClick={() => go("alertas")}><Bell />Ver prioridades</Button></div></div><div className="operation-score"><div className="score-ring" style={{ "--score": `${progress * 3.6}deg` } as React.CSSProperties}><span><strong>{progress}%</strong><small>concluído</small></span></div><div><strong>{done} de {today.length}</strong><small>coletas realizadas hoje</small></div></div></section>
+    <div className="mb-5 flex flex-wrap justify-end gap-3"><Button variant="outline" disabled={!allowed("coletas.ver")} onClick={()=>go("coletas")}>Abrir coletas</Button><Button disabled={!allowed("alertas.ver")} onClick={()=>go("alertas")}>Ver prioridades</Button></div>
     <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
       <Metric icon={Truck} label="Coletas de hoje" value={today.length} detail={`${done} já concluída(s)`} tone="orange" />
       <Metric icon={Thermometer} label="Leiras monitoradas" value={piles.length} detail={`${critical.length} exigem ação`} tone="green" />
       <Metric icon={FileSignature} label="Contratos ativos" value={contracts.filter((c) => ["active", "expiring", "expired"].includes(c.status)).length} detail={`${expiring.length} exigem decisão`} tone="brown" />
-      <Metric icon={Recycle} label="Resíduo desviado" value={658} detail="toneladas acumuladas" tone="cream" />
+      <Metric icon={Recycle} label="Resíduo coletado" value={formatKg(totalKg)} detail="pesagens registradas" tone="cream" />
     </section>
     <section className="priority"><div className="flex items-start gap-3"><div className="priority-icon"><AlertTriangle /></div><div>
       <p className="font-semibold text-clay-950">Há ações prioritárias</p>
-      <p className="mt-1 text-sm text-clay-800">{critical.length} leira(s) precisam de revolvimento e {pending.length} coleta(s) precisam de reagendamento.</p>
-    </div></div><Button onClick={() => go("alertas")} className="bg-clay-700 hover:bg-clay-800">Ver alertas</Button></section>
+      <p className="mt-1 text-sm text-clay-800">{critical.length} leira(s) exigem medição ou revolvimento e {pending.length} coleta(s) estão atrasadas.</p>
+    </div></div><Button disabled={!allowed("alertas.ver")} onClick={() => go("alertas")} className="bg-clay-700 hover:bg-clay-800">Ver alertas</Button></section>
     <div className="mt-5 grid gap-5 xl:grid-cols-[1.15fr_.85fr]">
-      <Panel title="Roteiro de hoje" subtitle="Próximas paradas da operação" action={<Button variant="outline" size="sm" onClick={() => go("coletas")}>Agenda completa</Button>}><div className="route-timeline">{today.slice(0,4).map((collection,index) => <div key={collection.id} className="route-stop"><div className="stop-time">{collection.time}</div><div className="stop-line"><span>{index + 1}</span></div><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><strong>{collection.client}</strong><Badge variant="outline" className={collectionTone(collection.status)}>{collection.status}</Badge></div><small>{collection.route} • {collection.bombs} {collection.bombType}</small></div></div>)}</div></Panel>
-      <Panel title="Saúde do pátio" subtitle={`Regra ativa: revolver em ≤ ${threshold}°C`} action={<Button variant="outline" size="sm" onClick={() => go("leiras")}>Abrir pátio</Button>}><div className="yard-overview">{piles.map((pile) => { const state = classify(pile.temperature); return <button key={pile.id} className={`yard-dot ${state === "Revolver" ? "critical" : state === "Atenção" ? "warning" : "stable"}`} onClick={() => measure(pile.id)}><span>L{pile.id}</span><strong>{pile.temperature.toFixed(1)}°</strong></button>})}</div><div className="yard-legend"><span><i className="stable" />Normal</span><span><i className="warning" />Próxima do limite</span><span><i className="critical" />Revolver</span></div></Panel>
+      <Panel title="Roteiro de hoje" subtitle="Próximas paradas da operação" action={<Button variant="outline" size="sm" disabled={!allowed("coletas.ver")} onClick={() => go("coletas")}>Agenda completa</Button>}><div className="route-timeline">{today.slice(0,4).map((collection,index) => <div key={collection.id} className="route-stop"><div className="stop-time">{collection.time}</div><div className="stop-line"><span>{index + 1}</span></div><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><strong>{collection.client}</strong><Badge variant="outline" className={collectionTone(collection.status)}>{collection.status}</Badge></div><small>{collection.route} • {collection.bombs > 0 ? `${collection.bombs} ${collection.bombType}` : "Coleta programada"}</small></div></div>)}</div></Panel>
+      <Panel title="Saúde do pátio" subtitle={`Faixa ideal: ${temperatureRange(threshold, margin).min}°C a ${temperatureRange(threshold, margin).max}°C`} action={<Button variant="outline" size="sm" disabled={!allowed("leiras.ver")} onClick={() => go("leiras")}>Abrir pátio</Button>}><div className="yard-overview">{piles.map((pile) => { const state = pile.unmeasured ? "Sem medição" : classify(pile.temperature); return <button key={pile.id} className={`yard-dot ${pile.unmeasured ? "unmeasured" : state === "Fora da faixa" ? "critical" : "stable"}`} disabled={!allowed("leiras.medir")} onClick={() => measure(pile.id)}><span>L{pile.id}</span><strong>{pile.unmeasured ? "—" : `${pile.temperature.toFixed(1)}°`}</strong></button>})}</div><div className="yard-legend"><span><i className="stable" />Dentro da faixa</span><span><i className="critical" />Fora da faixa</span></div></Panel>
     </div>
-    <div className="mt-5 grid gap-5 lg:grid-cols-2"><Panel title="Contratos em decisão" subtitle="Prazo de 30 dias para agir" action={<Button variant="outline" size="sm" onClick={() => go("contratos")}>Ver contratos</Button>}><div className="divide-y divide-[#F0E6D8]">{expiring.map((contract) => <div key={contract.id} className="decision-row"><div><strong>{contract.tradeName || contract.legalName}</strong><small>Vencimento em {formatIsoDate(contract.endDate)}</small></div><Badge className="bg-[#FFF0E6] text-[#B94E20]">Ação necessária</Badge></div>)}{expiring.length === 0 && <div className="p-6 text-center text-sm text-stone-500">Nenhum contrato exige decisão agora.</div>}</div></Panel><Panel title="Indicadores ambientais" subtitle="Dados demonstrativos da operação"><div className="impact-inline"><div><Recycle /><strong>658 t</strong><small>fora do aterro</small></div><div><Sprout /><strong>312 t</strong><small>adubo produzido</small></div><div><TrendingUp /><strong>26</strong><small>clientes demonstrativos</small></div></div></Panel></div>
+    <div className="mt-5 grid gap-5 lg:grid-cols-2"><Panel title="Contratos em decisão" subtitle="Prazo de 30 dias para agir" action={<Button variant="outline" size="sm" disabled={!allowed("contratos.ver")} onClick={() => go("contratos")}>Ver contratos</Button>}><div className="divide-y divide-[#F0E6D8]">{expiring.map((contract) => <div key={contract.id} className="decision-row"><div><strong>{contract.tradeName || contract.legalName}</strong><small>Vencimento em {formatIsoDate(contract.endDate)}</small></div><Badge className="bg-[#FFF0E6] text-[#B94E20]">Ação necessária</Badge></div>)}{expiring.length === 0 && <div className="p-6 text-center text-sm text-stone-500">Nenhum contrato exige decisão agora.</div>}</div></Panel><Panel title="Indicadores ambientais" subtitle="Atualizados pelas pesagens das coletas encerradas"><div className="impact-inline environmental-real"><div><Recycle /><strong>{formatKg(totalKg)}</strong><small>Total de material coletado</small></div><div><Waves /><strong>{formatKg(avoidedGasKg)}</strong><small>Gases evitados (estimativa)</small></div></div><p className="px-5 pb-4 text-sm text-stone-500">Estimativa pela fórmula configurada: (total coletado × 0,40) × 0,77.</p></Panel></div>
   </>
 }
 
@@ -615,67 +741,62 @@ function Panel({ title, subtitle, action, children }: { title: string; subtitle:
   return <section className="panel"><div className="panel-header"><div><h2 className="panel-title">{title}</h2><p className="panel-subtitle">{subtitle}</p></div>{action}</div>{children}</section>
 }
 
-function PilesView({ piles, threshold, margin, canManage, classify, config, measure, turn, remove }: {
-  piles: Pile[]; threshold: number; margin: number; canManage: boolean; classify: (n: number) => string;
-  config: () => void; measure: (id: number) => void; turn: (id: number) => void; remove: (pile: Pile) => void
+function PilesView({ piles, threshold, margin, canManage, add, classify, config, measure, history, turn, remove }: {
+  piles: Pile[]; threshold: number; margin: number; canManage: boolean; add: () => void; classify: (n: number) => string;
+  config: () => void; measure: (id: number) => void; history: (id: number) => void; turn: (id: number) => void; remove: (pile: Pile) => void
 }) {
-  return <><Heading eyebrow="Pátio de compostagem" title="Leiras" description={`Revolvimento em ${threshold}°C ou menos e atenção até ${threshold + margin}°C.`} action={<div className="flex flex-wrap gap-2"><Button variant="outline" onClick={config} disabled={!canManage}><Settings2 />Configurar regra</Button><Button onClick={() => measure(1)}><Plus />Nova medição</Button></div>} />
-    {!canManage && <div className="mb-5 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">No perfil Gestor, a regra de temperatura fica somente para consulta.</div>}
-    <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{piles.map((p) => {
-      const status = classify(p.temperature); const tone = status === "Revolver" ? "critical" : status === "Atenção" ? "warning" : "stable"
-      return <article key={p.id} className={`pile-card ${tone}`}><div className="flex items-start justify-between"><div><p className="text-sm font-bold uppercase tracking-wider opacity-70">Leira {p.id}</p><p className="mt-3 font-display text-4xl font-bold">{p.temperature.toFixed(1)}°C</p></div><div className="flex items-center gap-2"><Badge variant="outline" className="border-current bg-white/60">{status}</Badge>{canManage && <Button size="icon-sm" variant="ghost" className="text-red-700 hover:bg-red-50 hover:text-red-800" aria-label={`Excluir leira ${p.id}`} onClick={() => remove(p)}><Trash2 /></Button>}</div></div><div className="mt-6 grid grid-cols-2 gap-3"><Detail icon={Waves} label="Umidade" value={`${p.humidity}%`} /><Detail icon={RotateCcw} label="Revolvida" value={p.turnedAt} /></div><p className="mt-4 text-xs opacity-70">Medição: {p.measuredAt}</p><div className="mt-5 flex gap-2"><Button size="sm" variant="outline" className="flex-1 border-current/20 bg-white/60" onClick={() => measure(p.id)}><Gauge />Medir</Button>{status === "Revolver" && <Button size="sm" className="flex-1 bg-clay-700 hover:bg-clay-800" onClick={() => turn(p.id)}><RotateCcw />Revolver</Button>}</div></article>
+  const allowed=useAccess();
+  const {settings}=useSystemSettings();
+  return <><Heading eyebrow="Pátio de compostagem" title="Leiras" description={`Faixa ideal: ${temperatureRange(threshold, margin).min}°C a ${temperatureRange(threshold, margin).max}°C (base ${threshold}°C ± ${margin}°C).`} action={<div className="flex flex-wrap gap-2"><Button variant="outline" onClick={config} disabled={!canManage}><Settings2 />Configurar regra</Button>{allowed("leiras.criar") && <Button onClick={add}><Plus />Adicionar leira</Button>}</div>} />
+    {!canManage && <div className="mb-5 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">Você pode consultar a regra de temperatura.</div>}
+    <section className="grid auto-rows-fr gap-4 sm:grid-cols-2 xl:grid-cols-4">{[...piles].sort((a, b) => a.id - b.id).map((p) => {
+      const status = p.unmeasured ? "Sem medição" : classify(p.temperature); const tone = p.unmeasured ? "unmeasured" : status === "Fora da faixa" ? "critical" : "stable"
+      return <article key={p.id} className={`pile-card flex flex-col ${tone}`}><div className="flex items-start justify-between"><div><p className="text-sm font-bold uppercase tracking-wider opacity-70">Leira {p.id}{p.name && <span className="mt-1 block text-xs font-normal normal-case">{p.name}</span>}</p><p className="mt-3 font-display text-4xl font-bold">{p.unmeasured ? "—" : `${p.temperature.toFixed(1)}°C`}</p></div><div className="flex items-center gap-2"><Badge variant="outline" className="border-current bg-white/60">{status}</Badge>{allowed("leiras.excluir") && <Button size="icon-sm" variant="ghost" className="text-red-700 hover:bg-red-50 hover:text-red-800" aria-label={`Excluir leira ${p.id}`} onClick={() => remove(p)}><Trash2 /></Button>}</div></div><div className="mt-6 grid grid-cols-2 gap-3"><Detail icon={Waves} label="Umidade" value={p.unmeasured ? "—" : `${p.humidity}%`} /><Detail icon={RotateCcw} label="Revolvida" value={p.turnedAt} /></div><p className="mt-3 min-h-5 text-sm font-semibold text-red-700">{pileTurningOverdue(p,settings.alerts.pileTurningDays) ? "Revolvimento em atraso" : ""}</p><p className="mt-4 text-xs opacity-70">Última medição: {p.measuredAt}</p><div className="mt-auto grid grid-cols-2 pt-5 gap-2"><Button size="sm" variant="outline" className="border-current/20 bg-white/60" disabled={!allowed("leiras.medir")} onClick={() => measure(p.id)}><Gauge />Medir</Button><Button size="sm" variant="outline" className="border-current/20 bg-white/60" disabled={!allowed("leiras.historico")} onClick={() => history(p.id)}><History />Histórico ({p.history.length})</Button>{allowed("leiras.revolver") && <Button size="sm" className="col-span-2 bg-clay-700 hover:bg-clay-800" onClick={() => turn(p.id)}><RotateCcw />Revolver</Button>}</div></article>
     })}</section>
   </>
+}
+
+function PileHistoryDialog({ pile, close, measure }: { pile?: Pile; close: () => void; measure: (id: number) => void }) {
+  const allowed=useAccess();
+  return <Dialog open={Boolean(pile)} onOpenChange={(open) => { if (!open) close() }}><DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
+    <DialogHeader><DialogTitle>Histórico — Leira {pile?.id}</DialogTitle><DialogDescription>Temperatura e umidade registradas ao longo do tempo. Horários de Cuiabá.</DialogDescription></DialogHeader>
+    {pile?.history.length ? <ol className="my-4 space-y-3" aria-label={`Medições da leira ${pile.id}`}>{pile.history.map((item, index) => {
+      const recordedAt = /^\d{4}-\d{2}-\d{2}T/.test(item.recordedAt) ? businessDateTime(new Date(item.recordedAt)) : item.recordedAt
+      return <li key={item.id} className="rounded-xl border border-[#E9DAC8] bg-white p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div className="flex items-center gap-2"><History className="size-4 text-clay-700" /><time dateTime={item.recordedAt} className="text-sm font-semibold text-clay-950">{recordedAt}</time></div>{index === 0 && <Badge variant="outline">Mais recente</Badge>}</div><div className="mt-3 flex flex-wrap gap-4 text-sm text-clay-950"><span><strong>{item.temperature.toFixed(1)}°C</strong> temperatura</span><span><strong>{item.humidity}%</strong> umidade</span></div>{item.observation && <p className="mt-2 whitespace-pre-wrap text-sm text-clay-800">{item.observation}</p>}<p className="mt-2 text-xs text-clay-700">Registrado por: {item.recordedBy}</p></li>
+    })}</ol> : <p className="my-6 rounded-xl border border-dashed border-[#E9DAC8] p-6 text-center text-sm text-clay-800">Ainda não há medições no histórico desta leira. A leitura demonstrativa exibida no cartão não é um registro histórico.</p>}
+    <DialogFooter><Button variant="outline" onClick={close}>Fechar</Button>{pile && <Button disabled={!allowed("leiras.medir")} onClick={() => measure(pile.id)}><Plus />Nova medição</Button>}</DialogFooter>
+  </DialogContent></Dialog>
 }
 
 function Detail({ icon: Icon, label, value }: { icon: LucideIcon; label: string; value: string }) {
   return <div className="pile-detail"><Icon /><span>{label}<strong>{value}</strong></span></div>
 }
 
-function CollectionsView({ today, collections, canManage, manageRoutes, addCollection, editCollection, removeCollection }: { today: string; collections: Collection[]; routes: Route[]; canManage: boolean; manageRoutes: () => void; addCollection: () => void; editCollection: (collection: Collection) => void; removeCollection: (collection: Collection) => void }) {
-  const [selectedDate, setSelectedDate] = useState(today)
-  const [query, setQuery] = useState("")
-  const [status, setStatus] = useState("Todos")
-  const selected = new Date(`${selectedDate}T12:00:00`)
-  const monday = addDays(selectedDate, -((selected.getDay() + 6) % 7))
-  const week = Array.from({ length: 7 }, (_, index) => {
-    const date = addDays(monday, index); const value = new Date(`${date}T12:00:00`)
-    return { date, day: String(value.getDate()), label: new Intl.DateTimeFormat("pt-BR", { weekday: "short" }).format(value).replace(".", "").slice(0, 3) }
-  })
-  const monthLabel = new Intl.DateTimeFormat("pt-BR", { month: "long", year: "numeric" }).format(selected)
-  const selectedMonth = String(selected.getMonth())
-  const selectedYear = String(selected.getFullYear())
-  const currentYear = Number(today.slice(0, 4))
-  const years = Array.from(new Set([selected.getFullYear(), ...collections.map((collection) => Number(collection.date.slice(0, 4))), ...Array.from({ length: 8 }, (_, index) => currentYear - 2 + index)])).sort((a, b) => a - b)
-  const changeMonth = (month: number, year = selected.getFullYear()) => {
-    const day = Math.min(selected.getDate(), new Date(year, month + 1, 0).getDate())
-    setSelectedDate(`${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`)
-  }
-  const changeYear = (year: number) => changeMonth(selected.getMonth(), year)
-  const filtered = collections.filter((collection) => collection.date === selectedDate && (status === "Todos" || collection.status === status) && collection.client.toLowerCase().includes(query.toLowerCase()))
-  const planned = collections.filter((c) => c.date === selectedDate && c.status === "Planejada").length
-  const completed = collections.filter((c) => c.date === selectedDate && c.status === "Realizada").length
-  const pending = collections.filter((c) => c.date === selectedDate && c.status === "Pendente").length
-  return <>
-    <Heading eyebrow="Logística" title="Agenda de coletas" description="Planeje o dia, acesse os dados do cliente e atualize cada coleta durante a operação." action={<div className="flex flex-wrap gap-2"><Button variant="outline" onClick={manageRoutes}><MapPinned />Rotas</Button><Button onClick={addCollection}><Plus />Nova coleta</Button></div>} />
-    <section className="agenda-hero">
-      <div className="agenda-month"><div><p className="text-xs font-bold uppercase tracking-[.16em] text-forest-700">Programação</p><h2 className="font-display text-2xl font-bold capitalize text-forest-950">{monthLabel}</h2></div><div className="flex flex-wrap items-center justify-end gap-2"><Button variant="outline" size="sm" className="bg-white" onClick={() => setSelectedDate(today)}>Hoje</Button><Select value={selectedMonth} onValueChange={(value) => changeMonth(Number(value))}><SelectTrigger aria-label="Selecionar mês" className="w-[142px] bg-white"><SelectValue /></SelectTrigger><SelectContent>{Array.from({ length: 12 }, (_, month) => <SelectItem key={month} value={String(month)}>{new Intl.DateTimeFormat("pt-BR", { month: "long" }).format(new Date(2020, month, 1))}</SelectItem>)}</SelectContent></Select><Select value={selectedYear} onValueChange={(value) => changeYear(Number(value))}><SelectTrigger aria-label="Selecionar ano" className="w-[108px] bg-white"><SelectValue /></SelectTrigger><SelectContent>{years.map((year) => <SelectItem key={year} value={String(year)}>{year}</SelectItem>)}</SelectContent></Select><Button variant="outline" size="icon-sm" aria-label="Semana anterior" onClick={() => setSelectedDate(addDays(selectedDate, -7))}><ChevronLeft /></Button><Button variant="outline" size="icon-sm" aria-label="Próxima semana" onClick={() => setSelectedDate(addDays(selectedDate, 7))}><ChevronRight /></Button></div></div>
-      <div className="week-strip">{week.map((item) => <button key={item.date} className={`day-button ${selectedDate === item.date ? "active" : ""}`} onClick={() => setSelectedDate(item.date)}><span>{item.label}</span><strong>{item.day}</strong><small>{collections.filter((c) => c.date === item.date).length || ""}</small></button>)}</div>
-    </section>
-    <div className="agenda-summary"><div><CalendarDays /><span>Coletas do dia<strong>{filtered.length}</strong></span></div><div><Clock3 /><span>Planejadas<strong>{planned}</strong></span></div><div><CheckCircle2 /><span>Realizadas<strong>{completed}</strong></span></div><div><CircleAlert /><span>Pendentes<strong>{pending}</strong></span></div></div>
-    <Tabs defaultValue="agenda" className="mt-5">
-      <div className="agenda-toolbar"><TabsList><TabsTrigger value="agenda"><CalendarDays />Agenda</TabsTrigger><TabsTrigger value="table"><ListFilter />Tabela</TabsTrigger></TabsList><div className="flex flex-1 flex-wrap justify-end gap-2"><div className="relative min-w-[210px]"><Search className="absolute left-3 top-2.5 size-4 text-stone-400" /><Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Buscar cliente" className="bg-white pl-9" /></div><Select value={status} onValueChange={setStatus}><SelectTrigger className="w-[150px] bg-white"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="Todos">Todos os status</SelectItem><SelectItem value="Planejada">Planejadas</SelectItem><SelectItem value="Realizada">Realizadas</SelectItem><SelectItem value="Pendente">Pendentes</SelectItem><SelectItem value="Reagendada">Reagendadas</SelectItem></SelectContent></Select></div></div>
-      <TabsContent value="agenda"><div className="agenda-heading"><div><h3 className="font-display text-xl font-bold capitalize text-forest-950">{longDate(selectedDate)}</h3><p className="mt-1 text-sm text-stone-500">{filtered.length} coleta(s) na programação selecionada</p></div></div><div className="collection-grid">{filtered.map((collection, index) => <CollectionCard key={collection.id} collection={collection} index={index} canManage={canManage} edit={editCollection} remove={removeCollection} />)}{filtered.length === 0 && <div className="empty-agenda"><CalendarDays /><h3>Nenhuma coleta encontrada</h3><p>Altere o dia ou os filtros, ou adicione uma nova coleta.</p><Button onClick={addCollection}><Plus />Nova coleta</Button></div>}</div></TabsContent>
-      <TabsContent value="table"><section className="panel overflow-hidden"><Table><TableHeader><TableRow><TableHead className="pl-5">Cliente</TableHead><TableHead>Data e horário</TableHead><TableHead>Bombonas</TableHead><TableHead>Rota</TableHead><TableHead>Peso</TableHead><TableHead>Status</TableHead><TableHead className="pr-5 text-right">Ação</TableHead></TableRow></TableHeader><TableBody>{filtered.map((c) => <TableRow key={c.id}><TableCell className="pl-5 font-semibold text-forest-950">{c.client}</TableCell><TableCell>{formatDate(c.date)}, {c.time}</TableCell><TableCell>{c.bombs} {c.bombType}</TableCell><TableCell>{c.route}</TableCell><TableCell>{c.weight ? `${c.weight} kg` : "—"}</TableCell><TableCell><Badge variant="outline" className={collectionTone(c.status)}>{c.status}</Badge></TableCell><TableCell className="pr-5 text-right"><div className="flex justify-end gap-1"><Button size="sm" variant="outline" onClick={() => editCollection(c)}><Pencil />Editar</Button>{canManage && <Button size="icon-sm" variant="ghost" className="text-red-700 hover:bg-red-50 hover:text-red-800" aria-label={`Excluir coleta ${c.client}`} onClick={() => removeCollection(c)}><Trash2 /></Button>}</div></TableCell></TableRow>)}{filtered.length === 0 && <TableRow><TableCell colSpan={7} className="h-28 text-center text-stone-500">Nenhuma coleta encontrada para a data e os filtros selecionados.</TableCell></TableRow>}</TableBody></Table></section></TabsContent>
-    </Tabs>
-  </>
+function WeighingsView({ collections, weigh }: { collections: Collection[]; weigh: (collection: Collection) => void }) {
+  const allowed=useAccess();
+  const visible = collections.filter((item) => item.status !== "Realizada").sort((a, b) => Number(b.status === "Atrasada") - Number(a.status === "Atrasada") || a.date.localeCompare(b.date) || a.time.localeCompare(b.time))
+  return <><Heading eyebrow="Baixa das coletas" title="Pesagens" description="Finalize cada coleta com o peso em kg ou a justificativa de não realização. As encerradas ficam no histórico de Coletas." />
+    <div className="agenda-summary"><div><Scale /><span>Aguardando baixa<strong>{visible.length}</strong></span></div><div><CircleAlert /><span>Atrasadas<strong>{visible.filter((item) => item.status === "Atrasada").length}</strong></span></div><div><Clock3 /><span>Agendadas<strong>{visible.filter((item) => item.status === "Agendada").length}</strong></span></div></div>
+    <section className="panel mt-5 overflow-x-auto"><Table><TableHeader><TableRow><TableHead>Cliente</TableHead><TableHead>Data e horário</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Ação</TableHead></TableRow></TableHeader><TableBody>{visible.map((item) => <TableRow key={item.id}><TableCell className="font-semibold">{item.client}</TableCell><TableCell>{formatDate(item.date)}, {item.time}</TableCell><TableCell><Badge variant="outline" className={collectionTone(item.status)}>{item.status}</Badge></TableCell><TableCell className="text-right"><Button size="sm" disabled={!allowed("pesagens.baixar")} onClick={() => weigh(item)}><Scale />Finalizar coleta</Button></TableCell></TableRow>)}{!visible.length && <TableRow><TableCell colSpan={4} className="h-28 text-center text-stone-500">Nenhuma coleta aguardando baixa. Consulte o histórico na aba Coletas.</TableCell></TableRow>}</TableBody></Table></section></>
 }
 
-function CollectionCard({ collection, index, canManage, edit, remove }: { collection: Collection; index: number; canManage: boolean; edit: (collection: Collection) => void; remove: (collection: Collection) => void }) {
-  return <article className={`collection-card status-${collection.status.toLowerCase()}`}><div className="collection-sequence">{index + 1}</div><div className="min-w-0 flex-1"><div className="flex flex-wrap items-start justify-between gap-3"><div><div className="flex flex-wrap items-center gap-2"><h3 className="font-display text-xl font-bold text-forest-950">{collection.client}</h3><Badge variant="outline" className={collectionTone(collection.status)}>{collection.status}</Badge></div><p className="mt-2 flex flex-wrap items-center gap-2 text-sm font-medium text-stone-600"><PackageOpen className="size-4 text-forest-700" />{collection.bombs} {collection.bombType}<span className="text-stone-300">•</span><Clock3 className="size-4 text-forest-700" />{collection.time}</p></div><Badge variant="secondary" className="gap-1"><Repeat2 />{collection.recurrence}</Badge></div><div className="collection-info"><div><MapPin /><span><strong>{collection.route}</strong><small>{collection.address}</small></span></div>{collection.accessInstructions && <div><ClipboardCheck /><span><strong>Instruções de acesso</strong><small>{collection.accessInstructions}</small></span></div>}{collection.whatsapp && <div><MessageCircle /><span><strong>{collection.contactName || "Contato"}</strong><a href={`https://wa.me/${collection.whatsapp}`} target="_blank" rel="noreferrer">Abrir WhatsApp<ExternalLink /></a></span></div>}</div>{collection.note && <div className="collection-note"><CircleAlert />{collection.note}</div>}<div className="collection-actions"><Button size="sm" variant="outline" onClick={() => edit(collection)}><Pencil />Editar</Button>{collection.status !== "Realizada" ? <Button size="sm" onClick={() => edit({ ...collection, status: "Realizada" })}><CheckCircle2 />Realizar</Button> : <Button size="sm" variant="secondary" onClick={() => edit({ ...collection, status: "Planejada", weight: null })}><RefreshCw />Reabrir</Button>}<Button size="sm" variant="outline" onClick={() => edit({ ...collection, status: "Reagendada" })}><CalendarClock />Reagendar</Button><Button size="sm" variant="ghost" className="text-red-700 hover:bg-red-50 hover:text-red-800" onClick={() => edit({ ...collection, status: "Pendente" })}><CircleAlert />Pendente</Button>{canManage && <Button size="sm" variant="ghost" className="text-red-700 hover:bg-red-50 hover:text-red-800" onClick={() => remove(collection)}><Trash2 />Excluir</Button>}</div></div></article>
+function CollectionsView({ collections, canManage, driver, addCollection, editCollection, removeCollection }: { collections: Collection[]; canManage: boolean; driver: boolean; addCollection: () => void; editCollection: (collection: Collection) => void; removeCollection: (collection: Collection) => void }) {
+  const allowed=useAccess();
+  const [query, setQuery] = useState("")
+  const [status, setStatus] = useState("Todos")
+  const filtered = collectionQueue(collections, status, query, driver)
+  return <><Heading eyebrow="Logística" title="Coletas" description="Fila completa de coletas. Atrasadas primeiro, seguidas das próximas agendadas. A baixa é feita em Pesagens." action={allowed("coletas.criar") && <Button onClick={addCollection}><Plus />Nova coleta</Button>} />
+    <div className="agenda-toolbar mt-5"><div className="flex flex-1 flex-wrap gap-2"><Input aria-label="Buscar coleta" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Buscar coleta" className="w-full sm:flex-1" /><Select value={status} onValueChange={setStatus}><SelectTrigger aria-label="Filtrar status das coletas" className="w-full sm:w-[210px]"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="Todos">Todas em aberto</SelectItem><SelectItem value="Agendada">Agendadas</SelectItem><SelectItem value="Atrasada">Atrasadas</SelectItem>{!driver && <SelectItem value="Realizada">Realizadas</SelectItem>}</SelectContent></Select></div></div>
+    <div className="collection-grid mt-5">{filtered.map((collection, index) => <CollectionCard key={collection.id} collection={collection} index={index} showDate canManage={canManage} driver={driver} edit={editCollection} remove={removeCollection} />)}{!filtered.length && <div className="empty-agenda"><CalendarDays /><h3>Nenhuma coleta encontrada</h3><p>Revise a busca ou o filtro de status.</p></div>}</div></>
+}
+
+function CollectionCard({ collection, index, showDate, canManage, driver, edit, remove }: { collection: Collection; index: number; showDate: boolean; canManage: boolean; driver: boolean; edit: (collection: Collection) => void; remove: (collection: Collection) => void }) {
+  const allowed=useAccess();
+  return <article className={`collection-card status-${collection.status.toLowerCase()}`}><div className="collection-sequence">{index + 1}</div><div className="min-w-0 flex-1"><div className="flex flex-wrap items-start justify-between gap-3"><div><div className="flex flex-wrap items-center gap-2"><h3 className="font-display text-xl font-bold text-forest-950">{collection.client}</h3><Badge variant="outline" className={collectionTone(collection.status)}>{collection.status}</Badge></div><p className="mt-2 flex flex-wrap items-center gap-2 text-sm font-medium text-stone-600"><PackageOpen className="size-4 text-forest-700" />{collection.bombs > 0 ? `${collection.bombs} ${collection.bombType}` : "Coleta programada"}<span className="text-stone-300">•</span><Clock3 className="size-4 text-forest-700" />{showDate && `${formatDate(collection.date)}, `}{collection.time}</p></div><Badge variant="secondary" className="gap-1"><Repeat2 />{collection.recurrence}</Badge></div><div className="collection-info"><div><MapPin /><span>{collection.route && <strong>{collection.route}</strong>}<small>{collection.address}</small></span></div>{collection.accessInstructions && <div><ClipboardCheck /><span><strong>Instruções de acesso</strong><small>{collection.accessInstructions}</small></span></div>}{collection.whatsapp && <div><MessageCircle /><span><strong>{collection.contactName || "Contato"}</strong><a href={`https://wa.me/${collection.whatsapp}`} target="_blank" rel="noreferrer">Abrir WhatsApp<ExternalLink /></a></span></div>}</div>{collection.status === "Realizada" && <div className="collection-note"><Scale />{collection.outcome === "sem_exito" ? "Sem êxito — tentativa encerrada" : `${collection.weight?.toLocaleString("pt-BR")} kg coletados`}{collection.closedAt && ` • ${businessDateTime(new Date(collection.closedAt))}`}{collection.closedBy && ` • ${collection.closedBy}`}</div>}{collection.note && <div className="collection-note"><CircleAlert />{collection.note}</div>}<div className="collection-actions">{allowed("coletas.editar") && <Button size="sm" variant="outline" onClick={() => edit(collection)}><Pencil />Editar</Button>}{allowed("coletas.editar") && collection.status === "Agendada" && <Button size="sm" variant="outline" onClick={() => edit(collection)}><CalendarClock />Reagendar</Button>}{canManage && <Button size="sm" variant="ghost" className="text-red-700" onClick={() => remove(collection)}><Trash2 />Excluir</Button>}</div></div></article>
 }
 
 function AlertsView({ expiring, piles, pending, acknowledged, keys, classify, go }: { expiring: Contract[]; piles: Pile[]; pending: Collection[]; acknowledged: Set<string>; keys: { contratos: string[]; leiras: string[]; coletas: string[] }; classify: (temperature: number) => string; go: (v: View) => void }) {
+  const {settings}=useSystemSettings();
   const contracts = expiring.map((contract, index) => ({ contract, key: keys.contratos[index] }))
   const monitoredPiles = piles.map((pile, index) => ({ pile, key: keys.leiras[index] }))
   const collections = pending.map((collection, index) => ({ collection, key: keys.coletas[index] }))
@@ -684,7 +805,7 @@ function AlertsView({ expiring, piles, pending, acknowledged, keys, classify, go
   return <><Heading eyebrow="Central de alertas" title={`${total} ${total === 1 ? "ocorrência ativa" : "ocorrências ativas"}`} description={required ? `${required} contrato(s) vencido(s) permanecem sinalizados até que uma ação seja registrada. Os demais avisos já foram reconhecidos ao abrir esta página.` : "Os avisos desta página foram reconhecidos automaticamente. As situações continuam disponíveis para acompanhamento nos respectivos módulos."} />
     <div className="grid gap-4 lg:grid-cols-3">
       <AlertGroup title="Contratos" icon={FileSignature} tone="amber" count={contracts.length} open={() => go("contratos")} buttonLabel="Abrir contratos">{contracts.map(({ contract, key }) => <AlertItem key={key} title={contract.tradeName || contract.legalName} detail={`${contract.status === "expired" ? "Vencido desde" : "Vence em"} ${formatIsoDate(contract.endDate)}`} state={contract.status === "expired" ? "required" : acknowledged.has(key) ? "seen" : "new"} />)}</AlertGroup>
-      <AlertGroup title="Leiras" icon={Thermometer} tone="red" count={monitoredPiles.length} open={() => go("leiras")} buttonLabel="Abrir pátio">{monitoredPiles.map(({ pile, key }) => <AlertItem key={key} title={`Leira ${pile.id}`} detail={`${pile.temperature.toFixed(1)}°C — ${classify(pile.temperature) === "Revolver" ? "revolvimento necessário" : "próxima do limite"}`} state={acknowledged.has(key) ? "seen" : "new"} />)}</AlertGroup>
+      <AlertGroup title="Leiras" icon={Thermometer} tone="red" count={monitoredPiles.length} open={() => go("leiras")} buttonLabel="Abrir pátio">{monitoredPiles.map(({ pile, key }) => <AlertItem key={key} title={`Leira ${pile.id}`} detail={`${pile.temperature.toFixed(1)}°C — ${classify(pile.temperature) === "Fora da faixa" ? "fora da faixa ideal" : "dentro da faixa ideal"}${pileTurningOverdue(pile,settings.alerts.pileTurningDays)?" — revolvimento em atraso":""}`} state={acknowledged.has(key) ? "seen" : "new"} />)}</AlertGroup>
       <AlertGroup title="Coletas" icon={Truck} tone="blue" count={collections.length} open={() => go("coletas")} buttonLabel="Abrir agenda">{collections.map(({ collection, key }) => <AlertItem key={key} title={collection.client} detail={collection.note} state={acknowledged.has(key) ? "seen" : "new"} />)}</AlertGroup>
     </div>
   </>
@@ -711,7 +832,20 @@ function ImpactMetric({ icon: Icon, value, label, change }: { icon: LucideIcon; 
   return <article className="impact-metric"><div><Icon /></div><p>{label}</p><strong>{value}</strong><small>{change}</small></article>
 }
 
-function AuditView({ entries }: { entries: AuditEntry[] }) {
+function AuditView({ entries: localEntries }: { entries: AuditEntry[] }) {
+  const [selected, setSelected] = useState<AuditEntry | null>(null)
+  const [remoteEntries, setRemoteEntries] = useState<AuditEntry[]>([])
+  const [remoteError, setRemoteError] = useState("")
+  useEffect(() => {
+    let cancelled = false
+    const refresh = async () => {
+      try { const response = await fetch("/api/audit", { cache: "no-store" }); if (!response.ok) throw new Error(); const data = await response.json(); if (!cancelled) { setRemoteEntries(data.entries); setRemoteError("") } }
+      catch { if (!cancelled) setRemoteError("Não foi possível carregar a auditoria do banco. Exibindo os registros locais; nova tentativa em 30 segundos.") }
+    }
+    void refresh(); const timer = window.setInterval(() => void refresh(), 30_000)
+    return () => { cancelled = true; window.clearInterval(timer) }
+  }, [])
+  const entries = [...localEntries, ...remoteEntries].sort((a, b) => (auditEntryDate(b)?.getTime() ?? 0) - (auditEntryDate(a)?.getTime() ?? 0))
   const [category, setCategory] = useState<AuditCategory | "Todos">("Todos")
   const [actor, setActor] = useState("Todos")
   const [period, setPeriod] = useState("30")
@@ -733,26 +867,23 @@ function AuditView({ entries }: { entries: AuditEntry[] }) {
     const date = auditEntryDate(entry)
     return date ? businessDateKey(date) === today : false
   }).length
-  const exportCsv = () => {
-    const escape = (value: string) => `"${value.replaceAll('"', '""')}"`
-    const rows = [["Data", "Hora", "Módulo", "Ação", "Detalhe", "Responsável"], ...visible.map((entry) => { const date = auditDateParts(entry); return [date.date, date.time, entry.category, entry.action, entry.detail, entry.user] })]
-    const csv = `\uFEFF${rows.map((row) => row.map(escape).join(";")).join("\n")}`
-    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }))
-    const link = document.createElement("a"); link.href = url; link.download = `auditoria-origem-${businessDateKey()}.csv`; link.click(); URL.revokeObjectURL(url)
-  }
   const clearFilters = () => { setCategory("Todos"); setActor("Todos"); setPeriod("30"); setQuery("") }
-  return <><Heading eyebrow="Governança operacional" title="Auditoria" description="Acompanhe quem alterou cada informação, quando a mudança ocorreu e qual módulo foi afetado." action={<Button variant="outline" onClick={exportCsv} disabled={visible.length === 0}><Download />Exportar CSV</Button>} />
-    <div className="audit-summary"><article><History /><span>Registros totais<strong>{entries.length}</strong></span></article><article><CalendarDays /><span>Alterações hoje<strong>{todayCount}</strong></span></article><article><ListFilter /><span>Resultados exibidos<strong>{visible.length}</strong></span></article></div>
+  return <><Heading eyebrow="Governança operacional" title="Auditoria" description="Acompanhe quem alterou cada informação, quando a mudança ocorreu e qual módulo foi afetado." />
+    {remoteError && <p role="alert" className="mb-4 text-red-700">{remoteError}</p>}<div className="audit-summary"><article><History /><span>Registros totais<strong>{entries.length}</strong></span></article><article><CalendarDays /><span>Alterações hoje<strong>{todayCount}</strong></span></article><article><ListFilter /><span>Resultados exibidos<strong>{visible.length}</strong></span></article></div>
     <section className="audit-workspace">
       <div className="audit-filters"><div className="audit-search"><Search /><Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Buscar ação, detalhe ou responsável" /></div><Select value={category} onValueChange={(value) => setCategory(value as AuditCategory | "Todos")}><SelectTrigger><ListFilter /><SelectValue /></SelectTrigger><SelectContent><SelectItem value="Todos">Todos os módulos</SelectItem>{(["Coletas", "Rotas", "Leiras", "Contratos", "Configuração", "Geral"] as AuditCategory[]).map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent></Select><Select value={actor} onValueChange={setActor}><SelectTrigger><Users /><SelectValue /></SelectTrigger><SelectContent><SelectItem value="Todos">Todos os responsáveis</SelectItem>{actors.map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent></Select><Select value={period} onValueChange={setPeriod}><SelectTrigger><CalendarClock /><SelectValue /></SelectTrigger><SelectContent><SelectItem value="7">Últimos 7 dias</SelectItem><SelectItem value="30">Últimos 30 dias</SelectItem><SelectItem value="90">Últimos 90 dias</SelectItem><SelectItem value="Todos">Todo o período</SelectItem></SelectContent></Select><Button variant="ghost" onClick={clearFilters}><RotateCcw />Limpar</Button></div>
       <div className="audit-table-head"><span>Data e hora</span><span>Atividade</span><span>Módulo</span><span>Responsável</span></div>
-      <div className="audit-rows">{visible.map((entry) => { const occurred = auditDateParts(entry); return <article key={entry.id} className="audit-row"><time dateTime={entry.at}><strong>{occurred.date}</strong><span>{occurred.time}</span></time><div className="audit-event"><span><History /></span><div><strong>{entry.action}</strong><p>{entry.detail}</p></div></div><Badge variant="outline" className={`audit-category audit-${entry.category.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")}`}>{entry.category}</Badge><div className="audit-actor"><span>{entry.user.slice(0, 1).toUpperCase()}</span><strong>{entry.user}</strong></div></article>})}{visible.length === 0 && <div className="audit-empty"><Search /><strong>Nenhum registro encontrado</strong><p>Revise a busca ou limpe os filtros para consultar todo o histórico.</p><Button variant="outline" onClick={clearFilters}>Limpar filtros</Button></div>}</div>
+      <div className="audit-rows">{visible.map((entry) => { const occurred = auditDateParts(entry); return <button type="button" key={entry.id} className="audit-row w-full text-left" aria-haspopup="dialog" onClick={() => setSelected(entry)}><time dateTime={entry.at}><strong>{occurred.date}</strong><span>{occurred.time}</span></time><div className="audit-event"><span><History /></span><div><strong>{entry.action}</strong><p>{entry.detail}</p></div></div><Badge variant="outline" className={`audit-category audit-${entry.category.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")}`}>{entry.category}</Badge><div className="audit-actor"><span>{entry.user.slice(0, 1).toUpperCase()}</span><strong>{entry.user}</strong></div></button>})}{visible.length === 0 && <div className="audit-empty"><Search /><strong>Nenhum registro encontrado</strong><p>Revise a busca ou limpe os filtros para consultar todo o histórico.</p><Button variant="outline" onClick={clearFilters}>Limpar filtros</Button></div>}</div>
     </section>
+    {selected && <AuditEventDetails entry={selected} occurred={auditDateParts(selected)} close={() => setSelected(null)} />}
   </>
 }
 
 function ConfigDialog({ open, close, threshold, margin, save }: { open: boolean; close: (v: boolean) => void; threshold: number; margin: number; save: (e: FormEvent<HTMLFormElement>) => void }) {
-  return <Dialog open={open} onOpenChange={close}><DialogContent><form onSubmit={save}><DialogHeader><DialogTitle>Regra de temperatura</DialogTitle><DialogDescription>Somente o Administrativo pode alterar. A regra anterior permanece registrada no histórico.</DialogDescription></DialogHeader><div className="my-6 grid gap-5 sm:grid-cols-2"><Field id="threshold" label="Limite para revolvimento"><Input id="threshold" name="threshold" type="number" min="20" max="80" step="0.1" defaultValue={threshold} /></Field><Field id="margin" label="Margem de proximidade"><Input id="margin" name="margin" type="number" min="0" max="15" step="0.1" defaultValue={margin} /></Field><Field id="reason" label="Justificativa da alteração" wide><Textarea id="reason" name="reason" placeholder="Explique por que a regra está sendo alterada" required /></Field><div className="rounded-xl bg-[#FFF0E6] p-3 text-sm text-[#9C431F] sm:col-span-2"><strong>Classificação automática:</strong> revolver em ≤ {threshold}°C; atenção entre {threshold}°C e {threshold + margin}°C; normal acima disso.</div></div><DialogFooter><Button type="button" variant="outline" onClick={() => close(false)}>Cancelar</Button><Button type="submit">Salvar e registrar</Button></DialogFooter></form></DialogContent></Dialog>
+  const [base, setBase] = useState(String(threshold))
+  const [tolerance, setTolerance] = useState(String(margin))
+  const range = temperatureRange(Number(base), Number(tolerance))
+  return <Dialog open={open} onOpenChange={close}><DialogContent><form onSubmit={save}><DialogHeader><DialogTitle>Regra de temperatura</DialogTitle><DialogDescription>Informe a justificativa para registrar a alteração no histórico.</DialogDescription></DialogHeader><div className="my-6 grid gap-5 sm:grid-cols-2"><Field id="threshold" label="Valor base (°C)"><Input id="threshold" name="threshold" type="number" min="20" max="80" step="0.1" value={base} onChange={(event) => setBase(event.target.value)} required /></Field><Field id="margin" label="Margem (± °C)"><Input id="margin" name="margin" type="number" min="0" max="15" step="0.1" value={tolerance} onChange={(event) => setTolerance(event.target.value)} required /></Field><Field id="reason" label="Justificativa da alteração" wide><Textarea id="reason" name="reason" placeholder="Explique por que a regra está sendo alterada" required /></Field><div className="rounded-xl bg-[#FFF0E6] p-3 text-sm text-[#9C431F] sm:col-span-2"><strong>Classificação automática:</strong> verde entre {range.min}°C e {range.max}°C, incluindo os limites; vermelho abaixo de {range.min}°C ou acima de {range.max}°C.</div></div><DialogFooter><Button type="button" variant="outline" onClick={() => close(false)}>Cancelar</Button><Button type="submit">Salvar e registrar</Button></DialogFooter></form></DialogContent></Dialog>
 }
 
 function MeasureDialog({ open, close, pile, save }: { open: boolean; close: (v: boolean) => void; pile: number; save: (e: FormEvent<HTMLFormElement>) => void }) {
@@ -760,6 +891,7 @@ function MeasureDialog({ open, close, pile, save }: { open: boolean; close: (v: 
 }
 
 function contractCollectionAddress(contract: Contract) {
+  if (contract.legalDetails?.collectionAddress?.trim()) return contract.legalDetails.collectionAddress;
   return [
     [contract.street, contract.streetNumber].filter(Boolean).join(", "),
     contract.complement,
@@ -777,36 +909,33 @@ function CollectionDialog({ open, close, collection, routes, contracts, defaultD
   const [client, setClient] = useState(current?.client ?? "")
   const [address, setAddress] = useState(current?.address ?? "")
   const [whatsapp, setWhatsapp] = useState(current?.whatsapp ?? "")
-  const [selectedContract, setSelectedContract] = useState("manual")
-  const clientContracts = contracts.filter((contract) => contract.storedStatus !== "archived")
+  const [selectedContract, setSelectedContract] = useState(() => current?.contractId ?? contracts.find((contract) => (contract.tradeName || contract.legalName) === current?.client)?.id ?? (current ? "legacy" : ""))
+  const [directory,setDirectory]=useState<{id:string;legalName:string;tradeName?:string;phone:string;title:string;address:string}[]>([]);
+  useEffect(()=>{let live=true;fetch("/api/operations/clients",{cache:"no-store"}).then(async r=>{if(!r.ok)throw Error();return r.json()}).then(d=>{if(live)setDirectory(d.clients)}).catch(()=>{if(live)toast.error("Falha ao carregar os clientes da coleta.")});return()=>{live=false}},[]);
+  const clientContracts=directory
   const selectClient = (id: string) => {
     setSelectedContract(id)
     const contract = clientContracts.find((item) => item.id === id)
     if (!contract) return
     setClient(contract.tradeName || contract.legalName)
-    setAddress(contractCollectionAddress(contract))
+    setAddress(contract.address)
     setWhatsapp(contract.phone)
   }
   return <Dialog open={open} onOpenChange={close}><DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl"><form key={current?.id ?? "new"} onSubmit={save}>
-    <DialogHeader><DialogTitle>{collection === "new" ? "Adicionar nova coleta" : `Editar coleta — ${current?.client}`}</DialogTitle><DialogDescription>Selecione um cliente cadastrado para usar o endereço dele, ou preencha os dados manualmente.</DialogDescription></DialogHeader>
+    <DialogHeader><DialogTitle>{collection === "new" ? "Adicionar nova coleta" : `Editar coleta — ${current?.client}`}</DialogTitle><DialogDescription>Selecione um cliente cadastrado para preencher o endereço da coleta.</DialogDescription></DialogHeader>
     <div className="my-6 grid gap-4 sm:grid-cols-2">
-      <Field id="collectionRegisteredClient" label="Buscar cliente cadastrado" wide><Select value={selectedContract} onValueChange={selectClient}><SelectTrigger id="collectionRegisteredClient" className="w-full"><SelectValue placeholder="Selecione um cliente" /></SelectTrigger><SelectContent><SelectItem value="manual">Preencher manualmente</SelectItem>{clientContracts.map((contract) => <SelectItem key={contract.id} value={contract.id}>{contract.tradeName || contract.legalName} — {contract.title}</SelectItem>)}</SelectContent></Select>{clientContracts.length === 0 && <p className="text-xs text-stone-500">Nenhum cliente cadastrado em contratos. Você pode preencher os dados abaixo.</p>}</Field>
-      <Field id="collectionClient" label="Cliente" wide><Input id="collectionClient" name="collectionClient" value={client} onChange={(event) => setClient(event.target.value)} placeholder="Nome do cliente" required /></Field>
-      <Field id="collectionDate" label="Data"><Input id="collectionDate" name="collectionDate" type="date" defaultValue={current?.date ?? defaultDate} required /></Field>
+      <Field id="collectionRegisteredClient" label="Buscar cliente cadastrado" wide><Select value={selectedContract} onValueChange={selectClient}><SelectTrigger id="collectionRegisteredClient" className="w-full"><SelectValue placeholder="Selecione um cliente" /></SelectTrigger><SelectContent>{selectedContract === "legacy" && <SelectItem value="legacy" disabled>Cliente do registro antigo: {current?.client}</SelectItem>}{clientContracts.map((contract) => <SelectItem key={contract.id} value={contract.id}>{contract.tradeName || contract.legalName} — {contract.title}</SelectItem>)}</SelectContent></Select>{clientContracts.length === 0 && <p className="text-xs text-stone-500">Cadastre um contrato e cliente antes de programar a coleta.</p>}</Field>
+      <input type="hidden" name="collectionClient" value={client} /><input type="hidden" name="collectionContractId" value={selectedContract} />
+      <Field id="collectionDate" label="Data"><Input id="collectionDate" name="collectionDate" autoFocus type="date" min="2024-01-01" max="2100-12-31" defaultValue={current?.date ?? defaultDate} required /></Field>
       <Field id="collectionTime" label="Horário"><Input id="collectionTime" name="collectionTime" type="time" defaultValue={current?.time ?? "09:00"} required /></Field>
-      <Field id="collectionRoute" label="Rota"><Select name="collectionRoute" defaultValue={current?.route ?? routes[0]?.name}><SelectTrigger id="collectionRoute" className="w-full"><SelectValue placeholder="Selecione a rota" /></SelectTrigger><SelectContent>{routes.map((route) => <SelectItem key={route.id} value={route.name}>{route.name}</SelectItem>)}</SelectContent></Select></Field>
-      <Field id="collectionStatus" label="Status"><Select name="collectionStatus" defaultValue={current?.status ?? "Planejada"}><SelectTrigger id="collectionStatus" className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="Planejada">Planejada</SelectItem><SelectItem value="Realizada">Realizada / entregue</SelectItem><SelectItem value="Pendente">Pendente</SelectItem><SelectItem value="Reagendada">Reagendada</SelectItem></SelectContent></Select></Field>
-      <Field id="collectionBombs" label="Quantidade de bombonas"><Input id="collectionBombs" name="collectionBombs" type="number" min="1" defaultValue={current?.bombs ?? 1} required /></Field>
-      <Field id="collectionBombType" label="Tipo de bombona"><Input id="collectionBombType" name="collectionBombType" defaultValue={current?.bombType ?? "bombonas"} placeholder="Ex.: bombonas médias" required /></Field>
+
       <Field id="collectionAddress" label="Endereço da coleta" wide><Input id="collectionAddress" name="collectionAddress" value={address} onChange={(event) => setAddress(event.target.value)} placeholder="Selecione um cliente ou digite o endereço" required /></Field>
       <Field id="collectionContact" label="Nome do contato"><Input id="collectionContact" name="collectionContact" defaultValue={current?.contactName ?? ""} /></Field>
       <Field id="collectionWhatsapp" label="WhatsApp"><Input id="collectionWhatsapp" name="collectionWhatsapp" value={whatsapp} onChange={(event) => setWhatsapp(event.target.value)} placeholder="Telefone com DDD" /></Field>
       <Field id="collectionAccess" label="Instruções de acesso" wide><Textarea id="collectionAccess" name="collectionAccess" defaultValue={current?.accessInstructions ?? ""} placeholder="Portão, responsável, local das bombonas..." /></Field>
-      <Field id="collectionRecurrence" label="Recorrência"><Select name="collectionRecurrence" defaultValue={current?.recurrence ?? "Semanal"}><SelectTrigger id="collectionRecurrence" className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="Não repetir">Não repetir</SelectItem><SelectItem value="Semanal">Semanal</SelectItem><SelectItem value="2x por semana">2x por semana</SelectItem><SelectItem value="Quinzenal">Quinzenal</SelectItem><SelectItem value="Mensal">Mensal</SelectItem></SelectContent></Select></Field>
-      <Field id="collectionWeight" label="Peso coletado (kg)"><Input id="collectionWeight" name="collectionWeight" type="number" min="0" step="0.1" defaultValue={current?.weight ?? ""} placeholder="Obrigatório se realizada" /></Field>
       <Field id="collectionNote" label="Observação" wide><Textarea id="collectionNote" name="collectionNote" defaultValue={current?.note ?? ""} placeholder="Justificativa, ocorrência ou informação adicional" /></Field>
     </div>
-    <div className="mb-5 rounded-xl bg-stone-100 px-4 py-3 text-sm text-stone-600">Uma coleta pode mudar livremente entre Planejada, Reagendada, Pendente e Realizada. Para marcar como Realizada, informe o peso; para Pendente, informe a justificativa.</div>
+    <p className="mb-5 text-sm text-stone-600">O status acompanha a data e o horário automaticamente. Para encerrar, acesse Pesagens e informe peso ou justificativa.</p>
     <DialogFooter><Button type="button" variant="outline" onClick={() => close(false)}>Cancelar</Button><Button type="submit">{collection === "new" ? "Adicionar coleta" : "Salvar alterações"}</Button></DialogFooter>
   </form></DialogContent></Dialog>
 }
@@ -840,4 +969,22 @@ function RouteDialog({ open, close, routes, collections, canManage, editing, set
 
 function Field({ id, label, wide, children }: { id: string; label: string; wide?: boolean; children: ReactNode }) {
   return <div className={`space-y-2 ${wide ? "sm:col-span-2" : ""}`}><Label htmlFor={id}>{label}</Label>{children}</div>
+}
+
+function CollectionFinishDialog({ collection, close, save }: { collection: Collection | null; close: () => void; save: (item: Collection, outcome: string, note: string, weight: number | null,reason?:string) => Promise<void> }) {
+  const {settings}=useSystemSettings();
+  const [outcome, setOutcome] = useState("com_coleta")
+  const [saving, setSaving] = useState(false)
+  useEffect(() => { setOutcome("com_coleta") }, [collection?.id])
+  return <Dialog open={Boolean(collection)} onOpenChange={(open) => { if (!open && !saving) close() }}><DialogContent><form onSubmit={async (event) => {
+    event.preventDefault(); if (!collection || saving) return
+    const form = new FormData(event.currentTarget); const complement = String(form.get("note") ?? "").trim(); const reason=String(form.get("reason")??""); const note=outcome==="sem_exito"?[reason,complement].filter(Boolean).join(" — "):complement; const weight = outcome === "com_coleta" ? Number(form.get("weight")) : null
+    if (outcome === "com_coleta" && (!Number.isFinite(weight) || !weight || weight <= 0)) return toast.error("Informe o peso coletado maior que zero.")
+    if (outcome === "sem_exito" && !settings.reasons.includes(reason)) return toast.error("Informe a justificativa da não coleta.")
+    setSaving(true); try { await save(collection, outcome, complement, weight, reason) } finally { setSaving(false) }
+  }}><DialogHeader><DialogTitle>Encerrar coleta — {collection?.client}</DialogTitle><DialogDescription>Informe o peso ou justifique a tentativa sem êxito. O registro ficará no histórico de Coletas.</DialogDescription></DialogHeader><div className="my-5 space-y-4"><Label htmlFor="finishOutcome">Resultado</Label><select id="finishOutcome" value={outcome} onChange={(event) => setOutcome(event.target.value)} className="h-11 w-full rounded-md border px-3"><option value="com_coleta">Com coleta — lançar peso</option><option value="sem_exito">Sem êxito — justificar</option></select>{outcome === "com_coleta" && <Field id="finishWeight" label="Peso coletado (kg)"><Input id="finishWeight" name="weight" type="number" min="0.01" step="0.01" required /></Field>}{outcome==="sem_exito"&&<Field id="finishReason" label="Motivo da não coleta"><select id="finishReason" name="reason" required className="h-11 w-full rounded-md border px-3" defaultValue=""><option value="" disabled>Selecione o motivo</option>{settings.reasons.map(r=><option key={r}>{r}</option>)}</select></Field>}<Field id="finishNote" label={outcome==="sem_exito"?"Complemento (opcional)":"Observação (opcional)"}><Textarea id="finishNote" name="note" /></Field></div><DialogFooter><Button type="button" variant="outline" disabled={saving} onClick={close}>Cancelar</Button><Button disabled={saving} type="submit">{saving ? "Salvando..." : "Encerrar chamado"}</Button></DialogFooter></form></DialogContent></Dialog>
+}
+
+function AddPileDialog({ open, close, suggestedNumber, save }: { open: boolean; close: () => void; suggestedNumber: number; save: (event: FormEvent<HTMLFormElement>) => void }) {
+  return <Dialog open={open} onOpenChange={(value) => !value && close()}><DialogContent><form onSubmit={save}><DialogHeader><DialogTitle>Adicionar leira</DialogTitle><DialogDescription>Cadastre uma nova leira ou reutilize o número de uma leira removida. A medição inicial é opcional.</DialogDescription></DialogHeader><div className="my-5 grid gap-4 sm:grid-cols-2"><Field id="pileNumber" label="Número da leira"><Input id="pileNumber" name="pileNumber" type="number" min="1" step="1" defaultValue={suggestedNumber} required /></Field><Field id="pileName" label="Nome (opcional)"><Input id="pileName" name="pileName" maxLength={80} placeholder="Ex.: Pátio norte" /></Field><Field id="initialTemperature" label="Temperatura inicial (°C)"><Input id="initialTemperature" name="initialTemperature" type="number" min="0" max="100" step="0.1" /></Field><Field id="initialHumidity" label="Umidade inicial (%)"><Input id="initialHumidity" name="initialHumidity" type="number" min="0" max="100" step="0.1" /></Field><p className="text-sm text-stone-500 sm:col-span-2">Para registrar a primeira medição, preencha temperatura e umidade. Deixe ambos em branco para criar a leira aguardando medição.</p></div><DialogFooter><Button type="button" variant="outline" onClick={close}>Cancelar</Button><Button type="submit"><Plus />Adicionar leira</Button></DialogFooter></form></DialogContent></Dialog>
 }

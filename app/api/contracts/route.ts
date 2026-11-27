@@ -1,3 +1,6 @@
+import {readSettings} from '@/lib/settings-server';
+import {contractPayment} from '@/lib/configured-contract';
+import {can} from "@/lib/permissions";
 import { and, asc, eq } from "drizzle-orm";
 
 import { getDb } from "@/db";
@@ -10,6 +13,7 @@ export async function GET(request: Request) {
   try {
     const user = await requireSession(request);
     if (user instanceof Response) return user;
+    if (!can(user,"contratos.ver")) return Response.json({error:"Sem permissão."},{status:403});
     const db = getDb();
     const rows = await db.select().from(contracts).orderBy(asc(contracts.endDate), asc(contracts.legalName));
     return Response.json({ contracts: rows.map(toContract) });
@@ -22,6 +26,7 @@ export async function POST(request: Request) {
   try {
     const user = await requireSession(request);
     if (user instanceof Response) return user;
+    if (!can(user,"contratos.criar")) return Response.json({error:"Sem permissão."},{status:403});
     const parsed = contractInputSchema.safeParse(await request.json());
     if (!parsed.success) {
       return Response.json({ error: "Revise os campos informados.", fields: parsed.error.flatten().fieldErrors }, { status: 400 });
@@ -35,6 +40,7 @@ export async function POST(request: Request) {
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
     const values = inputToValues(parsed.data, id, now);
+    values.paymentTerms=contractPayment((await readSettings()).contractor);
     await db.batch([
       db.insert(contracts).values(values),
       db.insert(contractEvents).values({

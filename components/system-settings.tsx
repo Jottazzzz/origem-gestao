@@ -1,0 +1,20 @@
+"use client";
+import {createContext,useContext,useState,type FormEvent} from 'react';
+import {defaultSettings,type SystemSettings} from '@/lib/system-settings';
+import {Button} from '@/components/ui/button';
+const SettingsContext=createContext({settings:defaultSettings,refresh:async()=>{}});
+export const SettingsProvider=SettingsContext.Provider;
+export const useSystemSettings=()=>useContext(SettingsContext);
+export function SettingsForm({group,close}:{group:'contractor'|'environmental'|'alerts'|'reasons';close:()=>void}){
+ const {settings,refresh}=useSystemSettings(),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+ const [reasons,setReasons]=useState(settings.reasons);
+ const labels:Record<string,string>={legalName:'Razão social',document:'CNPJ',address:'Endereço da sede',representative:'Representante legal',representativeCpf:'CPF do representante',bank:'Banco',cooperative:'Cooperativa',account:'Conta corrente',pix:'Pix',paymentDay:'Dia de pagamento',recessStart:'Início do recesso (DD/MM)',recessEnd:'Fim do recesso (DD/MM)',baseCollectionPrice:'Valor base por coleta (R$)',baseKgPrice:'Adicional base por kg (R$)',factor:'Multiplicador de material',emission:'Multiplicador de emissão',contractDays:'Antecedência do vencimento (dias)',collectionToleranceMinutes:'Tolerância da coleta (minutos)',pileTurningDays:'Máximo sem revolvimento (dias)'};
+ const titles={contractor:'Dados da Contratada e Padrões de Contrato',environmental:'Parâmetros Ambientais',alerts:'Gatilhos de Alertas e Prazos',reasons:'Motivos Padronizados de Não Coleta'};
+ async function save(e:FormEvent<HTMLFormElement>){e.preventDefault();setBusy(true);setMessage('');const form=new FormData(e.currentTarget);
+ const original=settings[group];
+ const data=group==='reasons'?reasons.map(r=>r.trim()).filter(Boolean):Object.fromEntries(Object.entries(original).map(([key,value])=>[key,typeof value==='number'?Number(form.get(key)):String(form.get(key)??'')]));
+ try{const r=await fetch('/api/settings',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({group,data})}),d=await r.json();if(!r.ok)throw Error(d.error);await refresh();setMessage('Parâmetros salvos. Os indicadores e avisos foram atualizados.')}catch(e){setMessage(e instanceof Error?e.message:'Falha ao salvar.')}finally{setBusy(false)}}
+ return <><Button variant="outline" onClick={close} disabled={busy} className="mb-5">Voltar</Button><section className="panel p-5 sm:p-7"><h2 className="text-lg font-semibold">{titles[group]}</h2>{group==='contractor'&&<p className="mt-2 text-sm text-stone-600">Esses dados serão usados nas próximas emissões. Os valores base são sugestões para novos cadastros.</p>}{group==='environmental'&&<p className="mt-2 text-sm text-stone-600">Gases evitados = total coletado em kg × multiplicador de material × multiplicador de emissão.</p>}
+ <form className="mt-6 space-y-5" onSubmit={save}>{group==='reasons'?<div className="space-y-3">{reasons.map((r,i)=><div key={i} className="flex gap-3"><input className="min-w-0 flex-1 rounded-lg border p-3" value={r} required minLength={3} maxLength={150} aria-label={'Motivo '+(i+1)} onChange={e=>setReasons(all=>all.map((v,n)=>n===i?e.target.value:v))}/><Button variant="outline" type="button" disabled={reasons.length<=1} onClick={()=>setReasons(all=>all.filter((_,n)=>n!==i))}>Remover</Button></div>)}<Button type="button" variant="outline" disabled={reasons.length>=50} onClick={()=>setReasons(all=>[...all,''])}>Adicionar motivo</Button></div>:<div className="grid gap-5 sm:grid-cols-2">{Object.entries(settings[group]).map(([key,value])=><label key={key}>{labels[key]}<input className="mt-2 w-full rounded-lg border p-3" name={key} required defaultValue={value} type={typeof value==='number'?'number':'text'} step={typeof value==='number'?'any':undefined} min={typeof value==='number'?0:undefined} maxLength={typeof value==='string'?500:undefined}/></label>)}</div>}
+ {message&&<p role="status" className="text-sm">{message}</p>}<div className="flex justify-end"><Button disabled={busy}>{busy?'Salvando…':'Salvar parâmetros'}</Button></div></form></section></>
+}

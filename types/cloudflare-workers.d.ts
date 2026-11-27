@@ -24,5 +24,5 @@ interface D1Database {
 }
 
 declare module "cloudflare:workers" {
-  export const env: { DB?: D1Database; ADMIN_BOOTSTRAP_PASSWORD?: string; [key: string]: unknown };
+  export const env: { DB?: D1Database; [key: string]: unknown };
 }

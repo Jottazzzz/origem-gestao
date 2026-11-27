@@ -1,3 +1,5 @@
+import {can} from "@/lib/permissions";
+import {requireSession} from "@/lib/auth";
 type RouteContext = { params: Promise<{ cep: string }> };
 
 type ViaCepResponse = {
@@ -9,6 +11,8 @@ type ViaCepResponse = {
 };
 
 export async function GET(_request: Request, context: RouteContext) {
+  const user=await requireSession(_request);if(user instanceof Response)return user;
+  if(!can(user,"contratos.editar")&&!can(user,"contratos.criar"))return Response.json({error:"Sem permissão."},{status:403});
   const { cep: rawCep } = await context.params;
   const cep = rawCep.replace(/\D/g, "");
 
@@ -31,7 +35,7 @@ export async function GET(_request: Request, context: RouteContext) {
       city: address.localidade ?? "",
       state: address.uf ?? "",
       country: "Brasil",
-    }, { headers: { "Cache-Control": "public, max-age=86400" } });
+    }, { headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return Response.json({ error: "Não foi possível consultar este CEP agora." }, { status: 502 });
   }

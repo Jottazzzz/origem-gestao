@@ -1,3 +1,5 @@
+import { cleanWords } from "./contract-print";
+import { FIXED_OBJECT, FIXED_PAYMENT } from "./legal-details";
 import { desc, eq } from "drizzle-orm";
 
 import { getDb } from "@/db";
@@ -8,6 +10,7 @@ export function toContract(row: typeof contracts.$inferSelect): Contract {
   const storedStatus = row.status as StoredContractStatus;
   return {
     ...row,
+    legalDetails: row.legalData ? JSON.parse(row.legalData) : undefined,
     tradeName: row.tradeName ?? null,
     complement: row.complement ?? null,
     notes: row.notes ?? null,
@@ -20,6 +23,7 @@ export function toContract(row: typeof contracts.$inferSelect): Contract {
 export function inputToValues(input: ContractInput, id: string, now: string): typeof contracts.$inferInsert {
   return {
     id,
+    legalData: input.legalDetails ? JSON.stringify({ ...input.legalDetails, words: cleanWords(input) }) : null,
     partyType: input.partyType,
     legalName: input.legalName,
     tradeName: input.tradeName || null,
@@ -36,11 +40,11 @@ export function inputToValues(input: ContractInput, id: string, now: string): ty
     country: input.country,
     contractType: input.contractType,
     title: input.title,
-    object: input.object,
+    object: FIXED_OBJECT,
     startDate: input.startDate,
     endDate: input.endDate,
-    monthlyValueCents: Math.round(input.monthlyValue * 100),
-    paymentTerms: input.paymentTerms,
+    monthlyValueCents: Math.round((input.legalDetails ? input.legalDetails.pricePerCollection * input.legalDetails.minimumCollections : input.monthlyValue) * 100),
+    paymentTerms: FIXED_PAYMENT,
     collectionFrequency: input.collectionFrequency,
     containerType: input.containerType,
     drumQuantity: input.drumQuantity,

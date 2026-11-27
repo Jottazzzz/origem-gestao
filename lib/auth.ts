@@ -1,15 +1,16 @@
 import { and, eq, gt } from "drizzle-orm";
 
 import { getDb } from "@/db";
-import { users, userSessions } from "@/db/schema";
+import { users, userSessions, profiles } from "@/db/schema";
 
-export type AppRole = "Gestor" | "Administrativo";
+export type AppRole = string;
 export type SessionUser = {
   id: string;
   username: string;
   displayName: string;
   role: AppRole;
   mustChangePassword: boolean;
+  permissions: string[];
 };
 
 const COOKIE_NAME = "origem_session";
@@ -37,7 +38,7 @@ async function derivePassword(password: string, salt: Uint8Array) {
     ["deriveBits"],
   );
   const bits = await crypto.subtle.deriveBits(
-    { name: "PBKDF2", hash: "SHA-256", salt, iterations: PASSWORD_ITERATIONS },
+    { name: "PBKDF2", hash: "SHA-256", salt: new Uint8Array(salt), iterations: PASSWORD_ITERATIONS },
     material,
     256,
   );
@@ -69,7 +70,7 @@ async function hashToken(token: string) {
 function readCookie(request: Request) {
   const cookies = request.headers.get("cookie") ?? "";
   const value = cookies.split(";").map((item) => item.trim()).find((item) => item.startsWith(`${COOKIE_NAME}=`));
-  return value ? decodeURIComponent(value.slice(COOKIE_NAME.length + 1)) : null;
+  try { return value ? decodeURIComponent(value.slice(COOKIE_NAME.length + 1)) : null; } catch { return null; }
 }
 
 export async function createSession(userId: string) {
@@ -104,7 +105,7 @@ export async function getSessionUser(request: Request): Promise<SessionUser | nu
     .innerJoin(users, eq(userSessions.userId, users.id))
     .where(and(eq(userSessions.id, sessionId), gt(userSessions.expiresAt, new Date().toISOString()), eq(users.active, true)))
     .limit(1);
-  return row ?? null;
+  return row ? { ...row, permissions: await getUserPermissions(row.id) } : null;
 }
 
 export async function deleteSession(request: Request) {
@@ -120,7 +121,23 @@ export function publicUser(user: SessionUser) {
   return user;
 }
 
+export function rejectForeignWrite(request: Request) {
+  if (["GET", "HEAD", "OPTIONS"].includes(request.method)) return null;
+  const origin = request.headers.get("origin");
+  if ((origin && origin !== new URL(request.url).origin) || request.headers.get("sec-fetch-site") === "cross-site") {
+    return Response.json({error:"Origem da solicitação inválida."},{status:403});
+  }
+  return null;
+}
+
 export async function requireSession(request: Request) {
+  const blocked = rejectForeignWrite(request); if (blocked) return blocked;
   const user = await getSessionUser(request);
+  if(user?.mustChangePassword)return Response.json({error:"Redefina sua senha antes de acessar o sistema.",code:"PASSWORD_CHANGE_REQUIRED"},{status:403});
   return user ?? Response.json({ error: "Sua sessão expirou. Entre novamente." }, { status: 401 });
+}
+
+export async function getUserPermissions(userId: string) {
+  const [row]=await getDb().select({grants:profiles.grants}).from(users).innerJoin(profiles,eq(users.role,profiles.name)).where(eq(users.id,userId)).limit(1);
+  return row ? JSON.parse(row.grants) as string[] : [];
 }

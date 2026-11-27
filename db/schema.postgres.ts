@@ -4,6 +4,7 @@ export const partyTypeEnum = pgEnum("party_type", ["company", "person"]);
 export const contractStatusEnum = pgEnum("contract_status", ["draft", "active", "ended", "archived"]);
 
 export const contracts = pgTable("contracts", {
+  legalData: text("legal_data"),
   id: uuid("id").primaryKey().defaultRandom(),
   partyType: partyTypeEnum("party_type").notNull(),
   legalName: text("legal_name").notNull(),

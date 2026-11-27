@@ -74,7 +74,16 @@ export function useContracts(enabled = true) {
     setContracts((items) => items.map((item) => item.id === id ? result.contract : item));
   };
 
-  return { contracts, loading, error, load, create, update, get, changeStatus, archive };
+  const restore = async (id: string) => {
+    const result = await requestJson<{ contract: Contract }>(`/api/contracts/${id}/restore`, { method: "POST" });
+    setContracts((items) => items.map((item) => item.id === id ? result.contract : item));
+    return result.contract;
+  };
+  const deletePermanently = async (id: string) => {
+    await requestJson(`/api/contracts/${id}/permanent`, { method: "DELETE", body: JSON.stringify({ confirmed: true, contractId: id }) });
+    setContracts((items) => items.filter((item) => item.id !== id));
+  };
+  return { contracts, loading, error, load, create, update, get, changeStatus, archive, restore, deletePermanently };
 }
 
 export type ContractsStore = ReturnType<typeof useContracts>;

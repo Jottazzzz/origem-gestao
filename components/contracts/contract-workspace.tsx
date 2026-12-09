@@ -16,6 +16,7 @@ import { toast } from "sonner";
 import { ContractDocument } from "./contract-document";
 import { cleanWords, currentWords, wordFields } from "@/lib/contract-print";
 import { FIXED_OBJECT, FIXED_PAYMENT } from "@/lib/legal-details";
+import { collectionAddressKeys, emptyCollectionAddress, formatCollectionAddress, formatCollectionCep, headquartersAddress, type CollectionAddress } from "@/lib/collection-address";
 import { clientMetrics, type ClientCollection } from "@/lib/client-metrics";
 
 import {
@@ -228,7 +229,11 @@ function ContractForm({ open, contract, actor, documentMode, saving, close, save
     if (price !== undefined && minimum !== undefined) form.setValue("monthlyValue", Math.round(price * minimum * 100) / 100);
   }, [price, minimum, form]);
   useEffect(() => {
-    if (sameAddress) form.setValue("legalDetails.collectionAddress", `${values.street}, ${values.streetNumber}${values.complement ? ` — ${values.complement}` : ""}, ${values.neighborhood}, ${values.city}/${values.state}, CEP ${values.cep}`);
+    if (sameAddress) {
+      const fields = {cep:values.cep,street:values.street,streetNumber:values.streetNumber,complement:values.complement,neighborhood:values.neighborhood,city:values.city,state:values.state};
+      form.setValue("legalDetails.collectionAddressFields", fields);
+      form.setValue("legalDetails.collectionAddress", headquartersAddress(fields));
+    }
   }, [sameAddress, values.street, values.streetNumber, values.complement, values.neighborhood, values.city, values.state, values.cep, form]);
   const attach=async(file:File)=>{
    setImporting(true);setImportReport(null);
@@ -315,7 +320,21 @@ function ContractForm({ open, contract, actor, documentMode, saving, close, save
     {step === 1 && <div className="contract-form-grid">
 
       <label className="flex items-center gap-2 sm:col-span-2"><input type="checkbox" checked={sameAddress} onChange={(event) => setSameAddress(event.target.checked)} />Mesmo endereço da sede</label>
-      <FormField label="Endereço completo da coleta" error={errors.legalDetails?.collectionAddress?.message} wide><Textarea {...form.register("legalDetails.collectionAddress")} readOnly={sameAddress} /></FormField>
+      {!sameAddress && <label className="flex items-center gap-2 sm:col-span-2"><input type="checkbox" checked={Boolean(legal?.collectionAddressFields)} onChange={event => {
+        if(event.target.checked) form.setValue("legalDetails.collectionAddressFields", emptyCollectionAddress(), {shouldDirty:true});
+        else form.setValue("legalDetails.collectionAddressFields", undefined, {shouldDirty:true});
+      }} />Informar endereço de coleta em campos separados</label>}
+      {!sameAddress && legal?.collectionAddressFields && collectionAddressKeys.map(([key,label]) => <FormField key={key} label={label+" da coleta"} error={errors.legalDetails?.collectionAddressFields?.[key]?.message}>
+        <Input value={legal.collectionAddressFields?.[key] ?? ""} inputMode={key==="cep"?"numeric":undefined} maxLength={key==="cep"?9:key==="state"?2:undefined} onChange={event=>{
+          const value=key==="cep"?formatCollectionCep(event.target.value):key==="state"?event.target.value.toUpperCase():event.target.value;
+          const fields:CollectionAddress={...emptyCollectionAddress(),...legal.collectionAddressFields,[key]:value};
+          form.setValue("legalDetails.collectionAddressFields",fields,{shouldDirty:true});
+          form.setValue("legalDetails.collectionAddress",formatCollectionAddress(fields),{shouldDirty:true});
+        }} />
+      </FormField>)}
+      {errors.legalDetails?.collectionAddressFields?.message && <p className="text-sm text-red-700 sm:col-span-2">{errors.legalDetails.collectionAddressFields.message}</p>}
+      <FormField label="Endereço completo da coleta" error={errors.legalDetails?.collectionAddress?.message} wide><Textarea {...form.register("legalDetails.collectionAddress")} readOnly={sameAddress || Boolean(legal?.collectionAddressFields)} /></FormField>
+      {!sameAddress && !legal?.collectionAddressFields && <p className="text-xs text-stone-600 sm:col-span-2">Endereço antigo ou importado: confira o texto e preencha os campos separados para facilitar futuras coletas.</p>}
       <FormField label="Frequência semanal (vezes por semana)" error={errors.legalDetails?.weeklyFrequency?.message}><Input type="number" min="1" max="7" {...form.register("legalDetails.weeklyFrequency", { valueAsNumber: true, onChange: () => invalidateWords("weeklyFrequency") })} /></FormField>
       <FormField label="Capacidade do recipiente" error={errors.legalDetails?.capacity?.message}><Input {...form.register("legalDetails.capacity")} placeholder="50L" /></FormField>
       <FormSelect label="Fornecedor dos recipientes" value={legal?.supplier ?? "CONTRATANTE"} onChange={(value) => form.setValue("legalDetails.supplier", value as "CONTRATANTE" | "CONTRATADA")} options={[{value:"CONTRATANTE",label:"Contratante"},{value:"CONTRATADA",label:"Contratada"}]} />

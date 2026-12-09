@@ -958,7 +958,7 @@ function CollectionDialog({ open, close, collection, routes, contracts, defaultD
     setFrequency(contract.weeklyFrequency ? `${contract.weeklyFrequency} vez(es) por semana` : contract.collectionFrequency ?? "")
     setSupplier(contract.supplier ?? "")
     // Não transportar instruções ou observações de outro cliente.
-    if(id!==selectedContract){setAccessInstructions("");setNote("")}
+    if(!current && id!==selectedContract){setAccessInstructions("");setNote("")}
   }
   return <Dialog open={open} onOpenChange={close}><DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl"><form key={current?.id ?? "new"} onSubmit={save}>
     <DialogHeader><DialogTitle>{collection === "new" ? "Adicionar nova coleta" : `Editar coleta — ${current?.client}`}</DialogTitle><DialogDescription>Selecione um cliente para aproveitar os dados operacionais do contrato. Confira os campos antes de agendar.</DialogDescription></DialogHeader>

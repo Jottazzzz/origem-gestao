@@ -19,12 +19,27 @@ test("CEP ausente na coleta herda sede sem trocar os outros campos",()=>{
  assert.deepEqual(result.fields,{...fields,cep:seat.cep});
  assert.equal(result.inheritedCep,true);
 });
-test("endereço antigo diferente preserva o texto sem adivinhar campos",()=>{
+test("endereço antigo reconhece cidade/UF antes da referência e preserva o texto",()=>{
  const raw="Rua B, 45, Centro, Várzea Grande/MT, referência: portão";
  const result=resolveCollectionAddress(seat,raw);
  assert.equal(result.legacyAddress,raw);
- assert.deepEqual(result.fields,{...emptyCollectionAddress(),cep:seat.cep});
+ assert.deepEqual(result.fields,{cep:seat.cep,street:"Rua B",streetNumber:"45",complement:"referência: portão",neighborhood:"Centro",city:"Várzea Grande",state:"MT"});
  assert.equal(result.inheritedCep,true);
+});
+test("endereço antigo usa CEP próprio quando informado",()=>{
+ const raw="Rua B, 45, Centro, Várzea Grande/MT, CEP 78100-456, referência: portão";
+ const result=resolveCollectionAddress(seat,raw);
+ assert.equal(result.fields.cep,"78100-456");
+ assert.equal(result.fields.city,"Várzea Grande");
+ assert.equal(result.fields.neighborhood,"Centro");
+ assert.equal(result.fields.complement,"referência: portão");
+ assert.equal(result.inheritedCep,false);
+});
+test("texto ambíguo fica disponível para revisão sem preencher endereço incorreto",()=>{
+ const raw="Rua B, perto do mercado, referência sem número";
+ const result=resolveCollectionAddress(seat,raw);
+ assert.equal(result.legacyAddress,raw);
+ assert.deepEqual(result.fields,{...emptyCollectionAddress(),cep:seat.cep});
 });
 test("máscara de CEP e validação aceitam os dois formatos",()=>{
  assert.equal(formatCollectionCep("78000123"),"78000-123");

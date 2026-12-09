@@ -27,7 +27,7 @@ function setup() {
  });
  const db = drizzle({ prepare: statement, async batch(statements) { sqlite.exec('BEGIN'); try { const results = []; for (const stmt of statements) results.push(await stmt.all()); sqlite.exec('COMMIT'); return results; } catch (error) { sqlite.exec('ROLLBACK'); throw error; } } });
  let user = { id: 'admin', displayName: 'Administradora de teste', role: 'Administrador', permissions: permissions.keys.filter(k=>k!=='configuracoes.criar_perfil') };
- const mocks = { '@/db': { getDb: () => db }, '@/db/schema': schema, '@/lib/auth': { hashPassword: async ()=>({hash:'test',salt:'test'}),requireSession: async () => user ?? Response.json({}, { status: 401 }) }, '@/lib/permissions': permissions, '@/lib/user-input':load('../lib/user-input.ts'), '@/lib/password-policy':load('../lib/password-policy.ts'), '@/lib/contract-server': { apiError: (error) => { throw error; }, toContract: (row) => row } };
+ const mocks = { '@/lib/collection-address':load('../lib/collection-address.ts'), '@/db': { getDb: () => db }, '@/db/schema': schema, '@/lib/auth': { hashPassword: async ()=>({hash:'test',salt:'test'}),requireSession: async () => user ?? Response.json({}, { status: 401 }) }, '@/lib/permissions': permissions, '@/lib/user-input':load('../lib/user-input.ts'), '@/lib/password-policy':load('../lib/password-policy.ts'), '@/lib/contract-server': { apiError: (error) => { throw error; }, toContract: (row) => row } };
  return { mocks, auth:load('../lib/auth.ts',{'@/db':{getDb:()=>db},'@/db/schema':schema}), sqlite, db, setUser: (value) => { user = value; }, users: load('../app/api/users/route.ts', mocks), permanent: load('../app/api/contracts/[id]/permanent/route.ts', mocks), restore: load('../app/api/contracts/[id]/restore/route.ts', mocks), audit: load('../app/api/audit/route.ts', mocks) };
 }
 async function seed(env, status = 'archived', previous = 'ended') {
@@ -211,5 +211,53 @@ test('settings persist, enforce module permissions and drive unsuccessful collec
  const data=await(await api.GET(new Request('https://test'))).json();assert.equal('contractor' in data.settings,false);
  assert.equal((await api.PATCH(patch('environmental',{factor:.6,emission:1}))).status,403);
  assert.equal(env.sqlite.prepare("select count(*) n from audit_events where action='Parâmetros do sistema alterados'").get().n,3);
+ }finally{env.sqlite.close()}
+});
+
+test('arquivo assinado assume a prévia sem mudar vigência, com acesso autenticado', async () => {
+ const env=setup();
+ await seed(env,'active');
+ const blobs=new Map();
+ const bucket={put:async(k,stream)=>{blobs.set(k,await new Response(stream).arrayBuffer())},get:async(k)=>blobs.has(k)?{body:new Response(blobs.get(k)).body}:null,delete:async(k)=>{blobs.delete(k)}};
+ const storage=load('../lib/contract-file-server.ts',{'@/lib/signed-contract-storage':{signedBucket:()=>bucket},'@/lib/signed-contract':{MAX_SIGNED_PDF_BYTES:10*1024*1024}});
+ const route=load('../app/api/contracts/[id]/document/route.ts',{...env.mocks,'@/lib/signed-contract-storage':{signedBucket:()=>bucket},'@/lib/contract-file-server':storage});
+ const pdf=(label)=>new File(['%PDF-'+label],label+'.pdf',{type:'application/pdf'});
+ const original=await storage.storeContractFile(pdf('original'),'target','original');
+ await env.db.insert(schema.contractFiles).values(original);
+ const context={params:Promise.resolve({id:'target'})};
+ const url='https://example.test/api/contracts/target/document';
+ const form=new FormData();form.set('file',pdf('assinado'));
+ const uploaded=await route.POST(new Request(url,{method:'POST',body:form}),context);
+ assert.equal(uploaded.status,201);
+ const meta=await (await route.GET(new Request(url),context)).json();
+ assert.equal(meta.file.kind,'signed');
+ const result=await route.GET(new Request(url+'?file&download'),context);
+ assert.equal(await result.text(),'%PDF-assinado');
+ assert.equal(env.sqlite.prepare("select status from contracts where id='target'").get().status,'active');
+ assert.equal(env.sqlite.prepare("select count(*) n from contract_files where contract_id='target'").get().n,2);
+ env.setUser(null);
+ assert.equal((await route.GET(new Request(url+'?file'),context)).status,401);
+});
+
+test('linked collection uses the current contract address while standalone address stays editable',async()=>{
+ const env=setup();try{
+ await seed(env,'active');
+ env.sqlite.prepare('UPDATE contracts SET cep=?, street=?, state=? WHERE id=?').run('78.000-123',' Rua da Sede ','mt','target');
+ env.sqlite.exec(readFileSync(new URL('../drizzle/0002_normalize_contract_addresses.sql',import.meta.url),'utf8'));
+ const normalized=env.sqlite.prepare("SELECT cep, street, state FROM contracts WHERE id='target'").get();
+ assert.equal(normalized.cep,'78000123');assert.equal(normalized.street,'Rua da Sede');assert.equal(normalized.state,'MT');
+ const ops=load('../app/api/operations/route.ts',{...env.mocks,'@/lib/settings-server':{readSettings:async()=>({alerts:{collectionToleranceMinutes:0}})},'@/lib/collection-flow':load('../lib/collection-flow.ts')});
+ const base={id:101,client:'Cliente de teste',date:'2099-12-01',time:'09:00',route:'',address:'Rua digitada',status:'Agendada',weight:null,note:'',contactName:'Portaria'};
+ const req=new Request('https://test',{method:'POST',body:JSON.stringify({collections:[{...base,contractId:'target'},{...base,id:102,contractId:null}]})});
+ const response=await ops.POST(req);
+ assert.equal(response.status,200);
+ const {collections}=await response.json();
+ assert.match(collections[0].address,/Rua da Sede.*Cuiabá\/MT.*78000-123/);
+ assert.equal(collections[0].contactName,'Portaria');
+ assert.equal(collections[1].address,'Rua digitada');
+ env.sqlite.prepare('UPDATE contracts SET street=? WHERE id=?').run('Rua Nova','target');
+ const refreshed=(await (await ops.GET(new Request('https://test'))).json()).collections;
+ assert.match(refreshed.find(c=>c.id===101).address,/Rua Nova/);
+ assert.equal(refreshed.find(c=>c.id===102).address,'Rua digitada');
  }finally{env.sqlite.close()}
 });

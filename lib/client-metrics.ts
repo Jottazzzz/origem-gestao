@@ -1,6 +1,6 @@
 import { environmentalMetrics } from "./environmental-metrics"
 type ClientContract = { id: string; document: string; legalName: string; tradeName?: string | null }
-export type ClientCollection = { client: string; contractId?: string; clientDocument?: string; status: string; weight: number | null; outcome?: string }
+export type ClientCollection = { client: string; contractId?: string | null; clientDocument?: string; status: string; weight: number | null; outcome?: string }
 const digits = (value: string) => value.replace(/\D/g, "")
 const name = (value: string) => value.trim().normalize("NFKC").toLocaleLowerCase("pt-BR")
 export function clientMetrics(target: ClientContract, contracts: ClientContract[], collections: ClientCollection[],parameters={factor:0.40,emission:0.77}) {

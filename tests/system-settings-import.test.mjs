@@ -8,7 +8,7 @@ function load(path,mocks={}){
  const code=ts.transpileModule(readFileSync(new URL(path,import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,m={exports:{}};
  new Function('require','module','exports',code)(n=>mocks[n]??require(n),m,m.exports);return m.exports;
 }
-const settings=load('../lib/system-settings.ts'),parser=load('../lib/contract-import.ts'),template=load('../lib/contract-template.ts').CONTRACT_TEMPLATE;
+const settings=load('../lib/system-settings.ts'),parser=load('../lib/contract-import.ts',{'./collection-address':load('../lib/collection-address.ts')}),template=load('../lib/contract-template.ts').CONTRACT_TEMPLATE;
 test('imports client and all standard legal numeric fields without mixing contractor details',()=>{
  const v={CONTRATANTE_RAZAO_SOCIAL:'Restaurante de Teste LTDA',CONTRATANTE_ENDERECO_SEDE:'Rua das Acácias, nº 501, Bloco A, Centro, Cuiabá/MT, CEP 78000-000',CONTRATANTE_TIPO_DOC:'CNPJ',CONTRATANTE_DOCUMENTO:'11.222.333/0001-81',CONTRATANTE_REPRESENTANTE_NOME:'Maria Teste',CONTRATANTE_REPRESENTANTE_CPF:'529.982.247-25',FREQUENCIA_SEMANAL:'1 (uma)',ENDERECO_COLETA:'Av. Teste, 20, Boa Esperança, Cuiabá/MT',QTD_RECIPIENTES:'15 (quinze)',CAPACIDADE_RECIPIENTE:'50L',FORNECEDOR_RECIPIENTE:'CONTRATANTE',VALOR_POR_COLETA:'R$ 200,00 (duzentos reais)',QTD_MINIMA_COLETAS_MES:'4 (quatro)',VALOR_MENSAL_MINIMO:'R$ 800,00 (oitocentos reais)',VALOR_KG_ADICIONAL:'R$ 0,26 (vinte e seis centavos)',PRAZO_VIGENCIA_MESES:'12 (doze)',DATA_INICIO_VIGENCIA:'24/11/2026',DATA_FIM_VIGENCIA:'23/11/2027',DATA_ASSINATURA_EXTENSO:'23 de novembro de 2026'};
  const text=template.replace(/\{\{(\w+)\}\}/g,(_,k)=>v[k]);
@@ -43,4 +43,15 @@ test('accepts company and address without commas, and does not invent an absent 
  assert.equal(parsed.data.cep,undefined);assert.ok(parsed.missing.includes('CEP'));
  const withCep=parser.parseContractText(text.replace('Cuiabá/MT inscrita','Cuiabá/MT, CEP 78.000-000 inscrita'));
  assert.equal(withCep.data.cep,'78000000');
+});
+
+test('renders the collection address from the contract, preserving city, UF and reference',()=>{
+ const {contractCollectionAddress}=load('../lib/collection-address.ts');
+ const row={street:'Rua da Sede',streetNumber:'100',complement:null,neighborhood:'Centro',city:'Cuiabá',state:'MT',cep:'78000000'};
+ const linked=contractCollectionAddress({...row,legalData:JSON.stringify({representativeName:'Maria Teste',collectionAddress:'Av. Teste, nº 500, Boa Esperança, Cuiabá/MT, Bloco B, CEP 78.049-941'})});
+ assert.equal(linked.address,'Av. Teste, 500 — Bloco B — Boa Esperança — Cuiabá/MT — 78049-941');
+ assert.equal(linked.contactName,'Maria Teste');
+ assert.equal(contractCollectionAddress({...row,legalData:null}).address,'Rua da Sede, 100 — Centro — Cuiabá/MT — 78000-000');
+ const legacy=contractCollectionAddress({...row,legalData:JSON.stringify({collectionAddress:'Retirar no depósito da filial'})});
+ assert.deepEqual(legacy,{address:'Retirar no depósito da filial',contactName:'',review:true});
 });

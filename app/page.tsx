@@ -60,15 +60,17 @@ import { effectiveStatus, formatIsoDate, type Contract } from "@/lib/contracts"
 import type { Pile } from "@/lib/pile-history"
 import type { YardAction, YardSnapshot } from "@/lib/yard"
 
+import { digits, mobile, emptyAddress, parseCollectionAddress, formatCollectionAddress, type CollectionAddress } from "@/lib/collection-address"
+
 type View = "dashboard" | "alertas" | "leiras" | "coletas" | "pesagens" | "contratos" | "impacto" | "auditoria" | "configuracoes"
 type Role = string
 type AuthUser = { id: string; username: string; displayName: string; role: Role; mustChangePassword: boolean; permissions?: string[] }
 type AuditCategory = "Geral" | "Coletas" | "Rotas" | "Leiras" | "Contratos" | "Configuração"
 type Collection = {
   id: number; client: string; when: string; route: string; weight: number | null;
-  contractId?: string; clientDocument?: string; status: "Agendada" | "Atrasada" | "Realizada"; note: string; outcome?: string; closedAt?: string; closedBy?: string;
+  contractId?: string | null; addressFields?: CollectionAddress; addressNeedsReview?: boolean; clientDocument?: string; status: "Agendada" | "Atrasada" | "Realizada"; note: string; outcome?: string; closedAt?: string; closedBy?: string;
   date: string; time: string; bombs: number; bombType: string; address: string;
-  contactName: string; whatsapp: string; accessInstructions: string;
+  contactName: string; whatsapp: string; accessInstructions?: string;
   recurrence: "Não repetir" | "Semanal" | "2x por semana" | "Quinzenal" | "Mensal"
 }
 type Route = { id: number; name: string; area: string; day: string }
@@ -100,7 +102,7 @@ function normalizeCollection(item: Partial<Collection>, index: number): Collecti
     id: item.id ?? Date.now() + index, client: item.client ?? "Cliente", when: item.when ?? `${date}, ${time}`,
     route: item.route ?? "Rota Norte", weight: item.weight ?? null, status: item.status ?? "Agendada", note: item.note ?? "", contractId: item.contractId, clientDocument: item.clientDocument, outcome: item.outcome, closedAt: item.closedAt, closedBy: item.closedBy,
     date, time, bombs: item.bombs ?? 2, bombType: item.bombType ?? "bombonas", address: item.address ?? "Endereço não informado",
-    contactName: item.contactName ?? "", whatsapp: item.whatsapp ?? "",
+    addressFields:item.addressFields, addressNeedsReview:item.addressNeedsReview, contactName: item.contactName ?? "", whatsapp: item.whatsapp ?? "",
     accessInstructions: item.accessInstructions ?? "", recurrence: item.recurrence ?? "Semanal",
   }
 }
@@ -340,7 +342,9 @@ export default function Home() {
   }, [operationsReady, authUser])
   const writeOperations = async (payload: { collections?: Collection[]; routes?: Route[] }) => {
     const response = await fetch("/api/operations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) })
-    if (!response.ok) throw new Error((await response.json() as { error?: string }).error ?? "Falha ao salvar no banco.")
+    const result = await response.json() as {error?:string;collections?:Collection[]}
+    if (!response.ok) throw new Error(result.error ?? "Falha ao salvar no banco.")
+    return result.collections ?? []
   }
   useEffect(() => {
     const timer = window.setInterval(() => setCurrentTime(new Date()), 60_000)
@@ -448,23 +452,30 @@ export default function Home() {
     const note = String(form.get("collectionNote")).trim()
     const bombs = previous?.bombs ?? 0
     const bombType = previous?.bombType ?? ""
-    const address = String(form.get("collectionAddress")).trim()
+    const selection = String(form.get("collectionContractId") ?? "")
+    const avulsa = selection === "none"
+    const addressFields = Object.fromEntries(Object.keys(emptyAddress).map(key => [key, String(form.get("collection-" + key) ?? "").trim()])) as CollectionAddress
+    if (avulsa && addressFields.cep && digits(addressFields.cep).length !== 8) return toast.error("Informe um CEP com 8 dígitos.")
+    const originalFields=previous?.addressFields ?? parseCollectionAddress(previous?.address ?? "")
+    const address = !avulsa ? previous?.address ?? "" : previous && Object.keys(emptyAddress).every(k=>addressFields[k as keyof CollectionAddress]===(originalFields[k as keyof CollectionAddress]??"")) ? previous.address : formatCollectionAddress(addressFields)
     const contactName = String(form.get("collectionContact")).trim()
     const whatsapp = String(form.get("collectionWhatsapp")).replace(/\D/g, "")
-    const accessInstructions = String(form.get("collectionAccess")).trim()
+    if (whatsapp && !mobile(whatsapp)) return toast.error("Informe um celular com DDD e o 9 inicial.")
     const recurrence = collectionEditing && collectionEditing !== "new" ? collectionEditing.recurrence : "Não repetir"
-    if (!client || !date || !time || !status || !address) return toast.error("Preencha os dados obrigatórios da coleta.")
+    if (!client || !date || !time || !selection || (avulsa && !addressFields.street)) return toast.error("Preencha os dados obrigatórios da coleta.")
 
     const weight = status === "Realizada" && collectionEditing && collectionEditing !== "new" ? collectionEditing.weight : null
-    const updated: Collection = { ...(collectionEditing && collectionEditing !== "new" ? collectionEditing : {}), id: collectionEditing === "new" || !collectionEditing ? Date.now() : collectionEditing.id, client, contractId: linkedContract?.id ?? (String(form.get("collectionContractId")||"").replace(/^legacy$/,"") || previous?.contractId), clientDocument: linkedContract?.document ?? previous?.clientDocument, when: `${formatDate(date)}, ${time}`, date, time, route, bombs, bombType, address, contactName, whatsapp, accessInstructions, recurrence, weight, status, note, outcome: collectionEditing && collectionEditing !== "new" ? collectionEditing.outcome : undefined }
+    const updated: Collection = { ...(collectionEditing && collectionEditing !== "new" ? collectionEditing : {}), id: collectionEditing === "new" || !collectionEditing ? Date.now() : collectionEditing.id, client, contractId: selection === "none" ? null : selection === "legacy" ? previous?.contractId ?? null : selection || null, clientDocument: selection === "none" ? undefined : linkedContract?.document ?? (selection === previous?.contractId || selection === "legacy" ? previous?.clientDocument : undefined), when: `${formatDate(date)}, ${time}`, date, time, route, bombs, bombType, address, addressFields:avulsa?addressFields:undefined, addressNeedsReview:false, contactName, whatsapp, recurrence, weight, status, note, outcome: collectionEditing && collectionEditing !== "new" ? collectionEditing.outcome : undefined }
     if (collectionEditing === "new") {
       const dates = recurrenceDates(date, recurrence)
       const generated = dates.map((generatedDate, index) => ({ ...updated, id: updated.id + index, date: generatedDate, when: `${formatDate(generatedDate)}, ${time}` }))
-      try { await writeOperations({ collections: generated }) } catch (error) { return toast.error(error instanceof Error ? error.message : "Falha ao salvar coletas.") }
-      setCollections((all) => [...all, ...generated]); registerAudit("Coleta programada", `${client} — ${recurrence}`, "Coletas"); toast.success(dates.length > 1 ? `${dates.length} coletas programadas pela recorrência.` : "Nova coleta adicionada.")
+      let saved:Collection[]
+      try { saved = await writeOperations({ collections: generated }) } catch (error) { return toast.error(error instanceof Error ? error.message : "Falha ao salvar coletas.") }
+      setCollections((all) => [...all, ...saved]); registerAudit("Coleta programada", `${client} — ${recurrence}`, "Coletas"); toast.success(dates.length > 1 ? `${dates.length} coletas programadas pela recorrência.` : "Nova coleta adicionada.")
     } else {
-      try { await writeOperations({ collections: [updated] }) } catch (error) { return toast.error(error instanceof Error ? error.message : "Falha ao salvar coleta.") }
-      setCollections((all) => all.map((collection) => collection.id === updated.id ? updated : collection)); registerAudit("Coleta atualizada", `${client} — ${status}`, "Coletas"); toast.success("Coleta atualizada.")
+      let saved:Collection[]
+      try { saved = await writeOperations({ collections: [updated] }) } catch (error) { return toast.error(error instanceof Error ? error.message : "Falha ao salvar coleta.") }
+      setCollections((all) => all.map((collection) => collection.id === updated.id ? saved[0] ?? updated : collection)); registerAudit("Coleta atualizada", `${client} — ${status}`, "Coletas"); toast.success("Coleta atualizada.")
     }
     setCollectionOpen(false); setCollectionEditing(null)
   }
@@ -792,7 +803,7 @@ function CollectionsView({ collections, canManage, driver, addCollection, editCo
 
 function CollectionCard({ collection, index, showDate, canManage, driver, edit, remove }: { collection: Collection; index: number; showDate: boolean; canManage: boolean; driver: boolean; edit: (collection: Collection) => void; remove: (collection: Collection) => void }) {
   const allowed=useAccess();
-  return <article className={`collection-card status-${collection.status.toLowerCase()}`}><div className="collection-sequence">{index + 1}</div><div className="min-w-0 flex-1"><div className="flex flex-wrap items-start justify-between gap-3"><div><div className="flex flex-wrap items-center gap-2"><h3 className="font-display text-xl font-bold text-forest-950">{collection.client}</h3><Badge variant="outline" className={collectionTone(collection.status)}>{collection.status}</Badge></div><p className="mt-2 flex flex-wrap items-center gap-2 text-sm font-medium text-stone-600"><PackageOpen className="size-4 text-forest-700" />{collection.bombs > 0 ? `${collection.bombs} ${collection.bombType}` : "Coleta programada"}<span className="text-stone-300">•</span><Clock3 className="size-4 text-forest-700" />{showDate && `${formatDate(collection.date)}, `}{collection.time}</p></div><Badge variant="secondary" className="gap-1"><Repeat2 />{collection.recurrence}</Badge></div><div className="collection-info"><div><MapPin /><span>{collection.route && <strong>{collection.route}</strong>}<small>{collection.address}</small></span></div>{collection.accessInstructions && <div><ClipboardCheck /><span><strong>Instruções de acesso</strong><small>{collection.accessInstructions}</small></span></div>}{collection.whatsapp && <div><MessageCircle /><span><strong>{collection.contactName || "Contato"}</strong><a href={`https://wa.me/${collection.whatsapp}`} target="_blank" rel="noreferrer">Abrir WhatsApp<ExternalLink /></a></span></div>}</div>{collection.status === "Realizada" && <div className="collection-note"><Scale />{collection.outcome === "sem_exito" ? "Sem êxito — tentativa encerrada" : `${collection.weight?.toLocaleString("pt-BR")} kg coletados`}{collection.closedAt && ` • ${businessDateTime(new Date(collection.closedAt))}`}{collection.closedBy && ` • ${collection.closedBy}`}</div>}{collection.note && <div className="collection-note"><CircleAlert />{collection.note}</div>}<div className="collection-actions">{allowed("coletas.editar") && <Button size="sm" variant="outline" onClick={() => edit(collection)}><Pencil />Editar</Button>}{allowed("coletas.editar") && collection.status === "Agendada" && <Button size="sm" variant="outline" onClick={() => edit(collection)}><CalendarClock />Reagendar</Button>}{canManage && <Button size="sm" variant="ghost" className="text-red-700" onClick={() => remove(collection)}><Trash2 />Excluir</Button>}</div></div></article>
+  return <article className={`collection-card status-${collection.status.toLowerCase()}`}><div className="collection-sequence">{index + 1}</div><div className="min-w-0 flex-1"><div className="flex flex-wrap items-start justify-between gap-3"><div><div className="flex flex-wrap items-center gap-2"><h3 className="font-display text-xl font-bold text-forest-950">{collection.client}</h3><Badge variant="outline" className={collectionTone(collection.status)}>{collection.status}</Badge></div><p className="mt-2 flex flex-wrap items-center gap-2 text-sm font-medium text-stone-600"><PackageOpen className="size-4 text-forest-700" />{collection.bombs > 0 ? `${collection.bombs} ${collection.bombType}` : "Coleta programada"}<span className="text-stone-300">•</span><Clock3 className="size-4 text-forest-700" />{showDate && `${formatDate(collection.date)}, `}{collection.time}</p></div><Badge variant="secondary" className="gap-1"><Repeat2 />{collection.recurrence}</Badge></div><div className="collection-info"><div><MapPin /><span>{collection.route && <strong>{collection.route}</strong>}<small>{collection.address}</small>{collection.addressNeedsReview && <small className="text-amber-800">Confira o endereço no contrato.</small>}</span></div>{collection.accessInstructions && <div><ClipboardCheck /><span><strong>Instruções de acesso</strong><small>{collection.accessInstructions}</small></span></div>}{(collection.contactName || mobile(collection.whatsapp)) && <div><MessageCircle /><span><strong>{collection.contactName || "Contato"}</strong>{mobile(collection.whatsapp) && <a href={`https://wa.me/55${digits(collection.whatsapp)}`} target="_blank" rel="noreferrer">Abrir WhatsApp<ExternalLink /></a>}</span></div>}</div>{collection.status === "Realizada" && <div className="collection-note"><Scale />{collection.outcome === "sem_exito" ? "Sem êxito — tentativa encerrada" : `${collection.weight?.toLocaleString("pt-BR")} kg coletados`}{collection.closedAt && ` • ${businessDateTime(new Date(collection.closedAt))}`}{collection.closedBy && ` • ${collection.closedBy}`}</div>}{collection.note && <div className="collection-note"><CircleAlert />{collection.note}</div>}<div className="collection-actions">{allowed("coletas.editar") && <Button size="sm" variant="outline" onClick={() => edit(collection)}><Pencil />Editar</Button>}{allowed("coletas.editar") && collection.status === "Agendada" && <Button size="sm" variant="outline" onClick={() => edit(collection)}><CalendarClock />Reagendar</Button>}{canManage && <Button size="sm" variant="ghost" className="text-red-700" onClick={() => remove(collection)}><Trash2 />Excluir</Button>}</div></div></article>
 }
 
 function AlertsView({ expiring, piles, pending, acknowledged, keys, classify, go }: { expiring: Contract[]; piles: Pile[]; pending: Collection[]; acknowledged: Set<string>; keys: { contratos: string[]; leiras: string[]; coletas: string[] }; classify: (temperature: number) => string; go: (v: View) => void }) {
@@ -907,36 +918,51 @@ function CollectionDialog({ open, close, collection, routes, contracts, defaultD
 }) {
   const current = collection === "new" ? null : collection
   const [client, setClient] = useState(current?.client ?? "")
-  const [address, setAddress] = useState(current?.address ?? "")
-  const [whatsapp, setWhatsapp] = useState(current?.whatsapp ?? "")
-  const [selectedContract, setSelectedContract] = useState(() => current?.contractId ?? contracts.find((contract) => (contract.tradeName || contract.legalName) === current?.client)?.id ?? (current ? "legacy" : ""))
-  const [directory,setDirectory]=useState<{id:string;legalName:string;tradeName?:string;phone:string;title:string;address:string}[]>([]);
-  useEffect(()=>{let live=true;fetch("/api/operations/clients",{cache:"no-store"}).then(async r=>{if(!r.ok)throw Error();return r.json()}).then(d=>{if(live)setDirectory(d.clients)}).catch(()=>{if(live)toast.error("Falha ao carregar os clientes da coleta.")});return()=>{live=false}},[]);
+  const [address, setAddress] = useState(current?.addressFields ?? parseCollectionAddress(current?.address ?? ""))
+  const [contact, setContact] = useState(current?.contactName ?? "")
+  const [cepWarning,setCepWarning] = useState("")
+  const [whatsapp, setWhatsapp] = useState(mobile(current?.whatsapp ?? "") ? current!.whatsapp : "")
+  const [selectedContract, setSelectedContract] = useState(() => current?.contractId ?? (current ? "none" : ""))
+  const [directory,setDirectory]=useState<{id:string;legalName:string;tradeName?:string;phone:string;contactName:string}[]>([]);
+  useEffect(()=>{if(!open)return;let live=true;fetch("/api/operations/clients",{cache:"no-store"}).then(async r=>{if(!r.ok)throw Error();return r.json()}).then(d=>{if(live)setDirectory(d.clients)}).catch(()=>{if(live)toast.error("Falha ao carregar os clientes da coleta.")});return()=>{live=false}},[open]);
   const clientContracts=directory
   const selectClient = (id: string) => {
-    setSelectedContract(id)
+    setSelectedContract(id); setCepWarning("");
     const contract = clientContracts.find((item) => item.id === id)
-    if (!contract) return
-    setClient(contract.tradeName || contract.legalName)
-    setAddress(contract.address)
-    setWhatsapp(contract.phone)
+    setClient(contract ? contract.tradeName || contract.legalName : "")
+    setAddress({...emptyAddress})
+    setContact(contract?.contactName ?? "")
+    setWhatsapp(contract?.phone ?? "")
+  }
+  async function lookupCep() {
+    const cep=digits(address.cep)
+    setCepWarning("")
+    if (cep.length!==8) return
+    try {
+      const r=await fetch("/api/cep/"+cep)
+      if(!r.ok)throw Error()
+      const found=await r.json()
+      setAddress(a=>digits(a.cep)===cep?{...a,street:a.street||found.street||"",neighborhood:a.neighborhood||found.neighborhood||"",city:a.city||found.city||""}:a)
+    } catch { setCepWarning("CEP não consultado. Preencha o endereço manualmente.") }
   }
   return <Dialog open={open} onOpenChange={close}><DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl"><form key={current?.id ?? "new"} onSubmit={save}>
-    <DialogHeader><DialogTitle>{collection === "new" ? "Adicionar nova coleta" : `Editar coleta — ${current?.client}`}</DialogTitle><DialogDescription>Selecione um cliente cadastrado para preencher o endereço da coleta.</DialogDescription></DialogHeader>
+    <DialogHeader><DialogTitle>{collection === "new" ? "Adicionar nova coleta" : `Editar coleta — ${current?.client}`}</DialogTitle><DialogDescription>Selecione um cliente ou registre uma coleta sem contrato.</DialogDescription></DialogHeader>
     <div className="my-6 grid gap-4 sm:grid-cols-2">
-      <Field id="collectionRegisteredClient" label="Buscar cliente cadastrado" wide><Select value={selectedContract} onValueChange={selectClient}><SelectTrigger id="collectionRegisteredClient" className="w-full"><SelectValue placeholder="Selecione um cliente" /></SelectTrigger><SelectContent>{selectedContract === "legacy" && <SelectItem value="legacy" disabled>Cliente do registro antigo: {current?.client}</SelectItem>}{clientContracts.map((contract) => <SelectItem key={contract.id} value={contract.id}>{contract.tradeName || contract.legalName} — {contract.title}</SelectItem>)}</SelectContent></Select>{clientContracts.length === 0 && <p className="text-xs text-stone-500">Cadastre um contrato e cliente antes de programar a coleta.</p>}</Field>
-      <input type="hidden" name="collectionClient" value={client} /><input type="hidden" name="collectionContractId" value={selectedContract} />
+      <Field id="collectionRegisteredClient" label="Buscar cliente cadastrado" wide><Select value={selectedContract} onValueChange={selectClient}><SelectTrigger id="collectionRegisteredClient" className="w-full"><SelectValue placeholder="Selecione um cliente" /></SelectTrigger><SelectContent><SelectItem value="none">Sem contrato</SelectItem>{(selectedContract === "legacy" || (current?.contractId === selectedContract && !directory.some(c=>c.id===selectedContract))) && <SelectItem value={selectedContract} disabled>Cliente do registro antigo: {current?.client}</SelectItem>}{clientContracts.map((contract) => <SelectItem key={contract.id} value={contract.id}>{contract.tradeName || contract.legalName}</SelectItem>)}</SelectContent></Select></Field>
+      {selectedContract === "none" ? <Field id="collectionClient" label="Empresa ou origem" wide><Input id="collectionClient" name="collectionClient" value={client} onChange={e=>setClient(e.target.value)} required /></Field> : <input type="hidden" name="collectionClient" value={client} />}<input type="hidden" name="collectionContractId" value={selectedContract} />
       <Field id="collectionDate" label="Data"><Input id="collectionDate" name="collectionDate" autoFocus type="date" min="2024-01-01" max="2100-12-31" defaultValue={current?.date ?? defaultDate} required /></Field>
       <Field id="collectionTime" label="Horário"><Input id="collectionTime" name="collectionTime" type="time" defaultValue={current?.time ?? "09:00"} required /></Field>
 
-      <Field id="collectionAddress" label="Endereço da coleta" wide><Input id="collectionAddress" name="collectionAddress" value={address} onChange={(event) => setAddress(event.target.value)} placeholder="Selecione um cliente ou digite o endereço" required /></Field>
-      <Field id="collectionContact" label="Nome do contato"><Input id="collectionContact" name="collectionContact" defaultValue={current?.contactName ?? ""} /></Field>
-      <Field id="collectionWhatsapp" label="WhatsApp"><Input id="collectionWhatsapp" name="collectionWhatsapp" value={whatsapp} onChange={(event) => setWhatsapp(event.target.value)} placeholder="Telefone com DDD" /></Field>
-      <Field id="collectionAccess" label="Instruções de acesso" wide><Textarea id="collectionAccess" name="collectionAccess" defaultValue={current?.accessInstructions ?? ""} placeholder="Portão, responsável, local das bombonas..." /></Field>
+      {selectedContract === "none" && ([["cep","CEP"],["street","Logradouro"],["number","Número"],["complement","Complemento"],["neighborhood","Bairro"],["city","Cidade"]] as const).map(([key,label])=><Field key={key} id={`collection-${key}`} label={label}>
+        <Input id={`collection-${key}`} name={`collection-${key}`} value={address[key]} required={key==="street"} inputMode={key==="cep"?"numeric":undefined} onBlur={key==="cep"?()=>void lookupCep():undefined} onChange={e=>{const value=e.target.value;setAddress(a=>({...a,[key]:key==="cep"?digits(value).slice(0,8).replace(/^(\d{5})(\d)/,"$1-$2"):value}))}} />
+        {key==="cep" && cepWarning && <p role="status" className="text-xs text-stone-500">{cepWarning}</p>}
+      </Field>)}
+      <Field id="collectionContact" label="Nome do contato"><Input id="collectionContact" name="collectionContact" value={contact} onChange={e=>setContact(e.target.value)} /></Field>
+      <Field id="collectionWhatsapp" label="WhatsApp (opcional)"><Input id="collectionWhatsapp" name="collectionWhatsapp" type="tel" value={whatsapp} onChange={(event) => setWhatsapp(event.target.value)} placeholder="Celular com DDD" /></Field>
       <Field id="collectionNote" label="Observação" wide><Textarea id="collectionNote" name="collectionNote" defaultValue={current?.note ?? ""} placeholder="Justificativa, ocorrência ou informação adicional" /></Field>
     </div>
     <p className="mb-5 text-sm text-stone-600">O status acompanha a data e o horário automaticamente. Para encerrar, acesse Pesagens e informe peso ou justificativa.</p>
-    <DialogFooter><Button type="button" variant="outline" onClick={() => close(false)}>Cancelar</Button><Button type="submit">{collection === "new" ? "Adicionar coleta" : "Salvar alterações"}</Button></DialogFooter>
+    <DialogFooter><Button type="button" variant="outline" onClick={() => close(false)}>Cancelar</Button><Button type="submit" disabled={!selectedContract}>{collection === "new" ? "Adicionar coleta" : "Salvar alterações"}</Button></DialogFooter>
   </form></DialogContent></Dialog>
 }
 

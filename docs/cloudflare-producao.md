@@ -20,11 +20,11 @@ Conecte o repositório `Jottazzzz/origem-gestao`, branch `main`.
 | Preview command | Deixar vazio/desabilitar neste primeiro provisionamento |
 | Root directory | Raiz do repositório |
 
-Use Node.js 22.13 ou superior (preferencialmente 24). O comando de deploy aplica as migrações no D1 remoto e publica o Worker. O token de build precisa permitir D1 e publicação de Workers. Não coloque tokens no código.
+Use Node.js 22.13 ou superior (preferencialmente 24). O comando de deploy aplica as migrações no D1 remoto e publica o Worker. O token de build precisa permitir D1, publicação de Workers e edição de R2 para provisionamento automático. O binding privado `BUCKET` guarda anexos; Wrangler reutiliza o bucket vinculado nas próximas publicações. Para usar um bucket privado existente, informe seu nome em `ORIGEM_R2_BUCKET` no ambiente de build. O R2 precisa estar habilitado na conta. Não coloque tokens no código.
 
 A configuração final é emitida em `dist/server/wrangler.json`. Os scripts ajustam o caminho das migrações relativo a essa saída. Não use simplesmente `wrangler deploy` com configurações antigas do ambiente de testes.
 
-**Somente para banco novo e vazio.** A migração consolidada não pode ser aplicada sobre o banco anterior. Não execute o antigo reset de testes em produção. Nenhuma cópia de dados do antigo ambiente é feita automaticamente.
+**A migração inicial consolidada é somente para banco novo e vazio.** No banco de produção já inicializado, o deploy aplica somente migrações pendentes de forma incremental. Não execute o antigo reset de testes em produção. Nenhuma cópia de dados do antigo ambiente é feita automaticamente.
 
 ## Primeiro acesso: duas contas oficiais
 

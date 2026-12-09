@@ -46,8 +46,15 @@ export function useContracts(enabled = true) {
     void load();
   }, [load]);
 
-  const create = async (input: ContractInput) => {
-    const result = await requestJson<{ contract: Contract }>("/api/contracts", { method: "POST", body: JSON.stringify(input) });
+  const create = async (input: ContractInput, file?:File) => {
+    const form=new FormData();
+    if(file){form.set("contract",JSON.stringify(input));form.set("file",file);}
+    const result = file ? await (async()=>{
+      const r=await fetch("/api/contracts",{method:"POST",body:form});
+      const data=await r.json();
+      if(!r.ok)throw Error(data.error||"Não foi possível cadastrar o contrato.");
+      return data as {contract:Contract};
+    })() : await requestJson<{ contract: Contract }>("/api/contracts", { method: "POST", body: JSON.stringify(input) });
     setContracts((items) => [...items, result.contract].sort((a, b) => a.endDate.localeCompare(b.endDate)));
     return result.contract;
   };

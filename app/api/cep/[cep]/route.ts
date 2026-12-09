@@ -12,7 +12,7 @@ type ViaCepResponse = {
 
 export async function GET(_request: Request, context: RouteContext) {
   const user=await requireSession(_request);if(user instanceof Response)return user;
-  if(!can(user,"contratos.editar")&&!can(user,"contratos.criar"))return Response.json({error:"Sem permissão."},{status:403});
+  if(!can(user,"contratos.editar")&&!can(user,"contratos.criar")&&!can(user,"coletas.criar")&&!can(user,"coletas.editar"))return Response.json({error:"Sem permissão."},{status:403});
   const { cep: rawCep } = await context.params;
   const cep = rawCep.replace(/\D/g, "");
 

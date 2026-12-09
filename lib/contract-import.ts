@@ -1,3 +1,4 @@
+import {addressForContract, emptyAddress} from "./collection-address";
 import type {ContractInput} from './contracts';
 import type {LegalDetails} from './legal-details';
 export type ImportedContract=Partial<Omit<ContractInput,'legalDetails'>>&{legalDetails?:Partial<LegalDetails>};
@@ -17,13 +18,13 @@ export function parseContractText(raw:string){
  if(document){add('document',digits(document));add('partyType',digits(document).length===14?'company':'person')}
  const address=client.match(/(?:estabelecida?\s*[àa]|com sede\s*(?:n[ao]|[àa]))\s*(.+?)(?:,\s*|\s+)(?=inscrit)/i)?.[1];
  if(address){
- const cep=address.match(/(?:CEP\s*[:\-]?\s*)?(\d{2}\.?\d{3}[-\s]?\d{3})/)?.[1];if(cep)add('cep',digits(cep));
- const clean=address.replace(/[,\s–—-]*CEP\s*[:\-]?\s*\d{2}\.?\d{3}[-\s]?\d{3}/i,'').replace(/,\s*Brasil\s*$/i,'');
- const city=clean.match(/(?:,|—|–)\s*([^,–—]+?)\s*\/\s*([A-Z]{2})(?:\s|$)/i);
- if(city){add('city',city[1].trim());add('state',city[2].toUpperCase());add('country','Brasil')}
- const parts=(city?clean.slice(0,city.index):clean).split(',').map(s=>s.trim()).filter(Boolean);
- if(parts.length){add('street',parts[0]);const number=parts[1]?.match(/^(?:n[.º°o\s]*)?(\d+[A-Za-z\/-]*|s\/n)\b/i);if(number){add('streetNumber',number[1]);parts[1]=parts[1].slice(number[0].length).trim();if(!parts[1])parts.splice(1,1);else parts[1]=parts[1].replace(/^[-–—,\s]+/,'');}
- const extras=parts.slice(1);if(extras.length){add('neighborhood',extras.at(-1));if(extras.length>1)add('complement',extras.slice(0,-1).join(', '))}}
+ const {fields,hint}=addressForContract(emptyAddress,address);
+ const cep=address.match(/\b\d{2}\.?\d{3}[- ]?\d{3}\b/)?.[0];
+ if(cep)add('cep',digits(cep));
+ if(hint!==address.trim()){
+ add('street',fields.street);add('streetNumber',fields.number);add('complement',fields.complement);
+ add('neighborhood',fields.neighborhood);add('city',fields.city);add('state',fields.state);add('country','Brasil');
+ }
  }
  add('tradeName',client.match(/(?:nome fantasia|fantasia)\s*:\s*([^,;]+)/i)?.[1]?.trim());
  add('email',client.match(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/i)?.[0]);

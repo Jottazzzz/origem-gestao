@@ -21,6 +21,7 @@ export type Contract = {
   legalName: string;
   tradeName: string | null;
   document: string;
+  signed?: boolean;
   email: string;
   phone: string;
   cep: string;
@@ -92,7 +93,7 @@ export const contractInputSchema = z.object({
   tradeName: z.string().trim().max(160),
   document: z.string().trim(),
   email: z.string().trim().email("Informe um e-mail válido.").max(180),
-  phone: z.string().trim().refine((value) => onlyDigits(value).length >= 10 && onlyDigits(value).length <= 13, "Informe um telefone válido com DDD."),
+  phone: z.string().trim().refine((value) => /^\d{10}$|^\d{2}9\d{8}$/.test(onlyDigits(value)), "Informe um telefone válido com DDD."),
   cep: z.string().trim().refine((value) => onlyDigits(value).length === 8, "Informe um CEP com 8 dígitos."),
   street: requiredText("Logradouro", 3),
   streetNumber: requiredText("Número", 1, 20),
@@ -180,7 +181,8 @@ export function maskCpfCnpj(value: string, type: "company" | "person") {
 
 export const maskCep = (value: string) => onlyDigits(value).slice(0, 8).replace(/(\d{5})(\d)/, "$1-$2");
 export const maskPhone = (value: string) => {
-  const digits = onlyDigits(value).slice(0, 13).replace(/^55/, "");
+  const raw = onlyDigits(value);
+  const digits = (value.trim().startsWith("+55") || (raw.length >= 12 && raw.startsWith("55")) ? raw.slice(2) : raw).slice(0, 11);
   if (digits.length <= 10) return digits.replace(/^(\d{2})(\d)/, "($1) $2").replace(/(\d{4})(\d)/, "$1-$2");
   return digits.replace(/^(\d{2})(\d)/, "($1) $2").replace(/(\d{5})(\d)/, "$1-$2");
 };

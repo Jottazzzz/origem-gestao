@@ -2,13 +2,15 @@ import {readSettings} from '@/lib/settings-server';
 import {can} from "@/lib/permissions";
 const denied=()=>Response.json({error:"Sem permissão."},{status:403});
 import { migrateCollection } from "@/lib/collection-flow";
+import { contractCollectionAddress, digits, mobile } from "@/lib/collection-address";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
-import { operationCollections, operationRoutes, routeClosures } from "@/db/schema";
+import { contracts, operationCollections, operationRoutes, routeClosures } from "@/db/schema";
 import { requireSession } from "@/lib/auth";
 
-const collection = z.object({ id: z.number().int().positive(), client: z.string().min(1), date: z.string(), time: z.string(), route: z.string(), address: z.string(), status: z.enum(["Agendada", "Atrasada", "Realizada", "Planejada", "Pendente", "Reagendada"]), weight: z.number().positive().nullable(), note: z.string() }).passthrough();
+const collection = z.object({ id: z.number().int().positive(), client: z.string().min(1), date: z.string(), time: z.string(), route: z.string(), address: z.string(), status: z.enum(["Agendada", "Atrasada", "Realizada", "Planejada", "Pendente", "Reagendada"]), weight: z.number().positive().nullable(), note: z.string(), contractId:z.string().nullable().optional() }).passthrough();
+const contractAddressColumns={id:contracts.id,legalData:contracts.legalData,street:contracts.street,streetNumber:contracts.streetNumber,complement:contracts.complement,neighborhood:contracts.neighborhood,city:contracts.city,state:contracts.state,cep:contracts.cep};
 const route = z.object({ id: z.number().int().positive(), name: z.string().min(1), area: z.string(), day: z.string() });
 
 export async function GET(request: Request) {
@@ -18,7 +20,16 @@ export async function GET(request: Request) {
   if(!can(user,"coletas.ver")&&!can(user,"pesagens.ver"))return denied();
   const settings=await readSettings();
   const [collections, routes, closures] = await Promise.all([db.select().from(operationCollections), db.select().from(operationRoutes), db.select().from(routeClosures)]);
-  return Response.json({ collections: collections.map((item) => migrateCollection(JSON.parse(item.payload),new Date(),settings.alerts.collectionToleranceMinutes)).filter(item=>item.status!=="Realizada"||can(user,"coletas.historico")), routes: can(user,"coletas.ver")?routes.map((item) => JSON.parse(item.payload)):[], closures:can(user,"coletas.fechar_rota")?closures:[] });
+  const visible=collections.map((item) => migrateCollection(JSON.parse(item.payload),new Date(),settings.alerts.collectionToleranceMinutes)).filter(item=>item.status!=="Realizada"||can(user,"coletas.historico"));
+  const ids=new Set(visible.map(item=>item.contractId).filter(Boolean));
+  const addresses=new Map<string,ReturnType<typeof contractCollectionAddress>>();
+  if(ids.size) for(const row of await db.select(contractAddressColumns).from(contracts)) {
+    if(ids.has(row.id)) addresses.set(row.id,contractCollectionAddress(row));
+  }
+  return Response.json({ collections: visible.map(item=>{
+    const linked=addresses.get(item.contractId);
+    return linked?.address ? {...item,address:linked.address,addressNeedsReview:linked.review} : item;
+  }), routes: can(user,"coletas.ver")?routes.map((item) => JSON.parse(item.payload)):[], closures:can(user,"coletas.fechar_rota")?closures:[] });
 }
 
 export async function POST(request: Request) {
@@ -36,9 +47,26 @@ export async function POST(request: Request) {
     if (item.status === "Realizada" && !((item.weight ?? 0) > 0 || (item.outcome === "sem_exito" && item.note.trim().length >= 3))) return Response.json({ error: "Encerre a coleta com peso ou justificativa." }, { status: 400 });
     if(!can(user,existing?"coletas.editar":"coletas.criar"))return denied();
     const old=existing?migrateCollection(collection.parse(JSON.parse(existing.payload))):null;
+    const w=item.whatsapp;
+    if(w!==old?.whatsapp && w!=null) {
+      if(typeof w!=="string" || (w.trim()!==""&&!mobile(w))) return Response.json({error:"Informe um WhatsApp válido com DDD."},{status:400});
+      item.whatsapp=digits(w);
+    }
+
     if((old?.status==="Realizada")!==(item.status==="Realizada")||item.outcome!==old?.outcome&&Boolean(item.outcome||old?.outcome))return denied();
     if((item.weight??null)!==(old?.weight??null)&&!(old?.status==="Realizada"&&can(user,"pesagens.corrigir")))return denied();
     if(old?.status==="Realizada"&&!can(user,"coletas.historico"))return denied();
+    if (item.contractId) {
+      const [linked]=await db.select(contractAddressColumns).from(contracts).where(eq(contracts.id,item.contractId)).limit(1);
+      if(linked) {
+        const {address,review}=contractCollectionAddress(linked);
+        item.address=address || old?.address || "";
+        item.addressNeedsReview=review;
+        delete item.addressFields;
+      } else if(old?.contractId===item.contractId) {
+        item.address=old.address;
+      } else return Response.json({error:"Contrato não encontrado. Selecione um cliente ou use Sem contrato."},{status:400});
+    }
     if (existing) {
       const previous = collection.parse(JSON.parse(existing.payload));
       if (previous.status !== item.status || previous.note !== item.note || previous.date !== item.date || previous.route !== item.route) {
@@ -48,7 +76,7 @@ export async function POST(request: Request) {
     await db.insert(operationCollections).values({ id: item.id, payload: JSON.stringify(item), updatedAt: now }).onConflictDoUpdate({ target: operationCollections.id, set: { payload: JSON.stringify(item), updatedAt: now } });
   }
   for (const item of parsed.data.routes ?? []) await db.insert(operationRoutes).values({ id: item.id, payload: JSON.stringify(item), updatedAt: now }).onConflictDoUpdate({ target: operationRoutes.id, set: { payload: JSON.stringify(item), updatedAt: now } });
-  return Response.json({ ok: true });
+  return Response.json({ ok: true, collections: records });
 }
 
 export async function PATCH(request: Request) {

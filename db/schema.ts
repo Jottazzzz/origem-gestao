@@ -155,3 +155,11 @@ export const yardRule = sqliteTable("yard_rule", {
   margin: real("margin").notNull(),
   updatedAt: text("updated_at").notNull(),
 });
+export const contractFiles = sqliteTable("contract_files", {
+  id: text("id").primaryKey(),
+  contractId: text("contract_id").notNull().references(() => contracts.id, { onDelete: "cascade" }),
+  kind: text("kind", { enum: ["original", "signed"] }).notNull(),
+  filename: text("filename").notNull(),
+  mime: text("mime").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (t) => [index("contract_files_lookup").on(t.contractId,t.kind,t.createdAt)]);

@@ -11,6 +11,7 @@ import { nextPileNumber } from "@/lib/pile-create"
 import { environmentalMetrics } from "@/lib/environmental-metrics"
 import { temperatureRange, temperatureStatus } from "@/lib/temperature-rule"
 import { migrateCollection } from "@/lib/collection-flow"
+import { collectionAddressKeys, completeCollectionAddress, emptyCollectionAddress, formatCollectionAddress, formatCollectionCep, hasCollectionStreet, normalizeCep, type CollectionAddress } from "@/lib/collection-address"
 import origemLogoUrl from "../public/favicon-orange-hd.png?inline"
 import type { LucideIcon } from "lucide-react"
 import {
@@ -68,7 +69,7 @@ type Collection = {
   id: number; client: string; when: string; route: string; weight: number | null;
   contractId?: string; clientDocument?: string; status: "Agendada" | "Atrasada" | "Realizada"; note: string; outcome?: string; closedAt?: string; closedBy?: string;
   date: string; time: string; bombs: number; bombType: string; address: string;
-  contactName: string; whatsapp: string; accessInstructions: string;
+  contactName: string; whatsapp: string; accessInstructions: string; addressFields?: CollectionAddress; containerCapacity?: string; contractedFrequency?: string; containerSupplier?: string;
   recurrence: "Não repetir" | "Semanal" | "2x por semana" | "Quinzenal" | "Mensal"
 }
 type Route = { id: number; name: string; area: string; day: string }
@@ -100,7 +101,7 @@ function normalizeCollection(item: Partial<Collection>, index: number): Collecti
     id: item.id ?? Date.now() + index, client: item.client ?? "Cliente", when: item.when ?? `${date}, ${time}`,
     route: item.route ?? "Rota Norte", weight: item.weight ?? null, status: item.status ?? "Agendada", note: item.note ?? "", contractId: item.contractId, clientDocument: item.clientDocument, outcome: item.outcome, closedAt: item.closedAt, closedBy: item.closedBy,
     date, time, bombs: item.bombs ?? 2, bombType: item.bombType ?? "bombonas", address: item.address ?? "Endereço não informado",
-    contactName: item.contactName ?? "", whatsapp: item.whatsapp ?? "",
+    contactName: item.contactName ?? "", whatsapp: item.whatsapp ?? "", addressFields: item.addressFields, containerCapacity: item.containerCapacity, contractedFrequency: item.contractedFrequency, containerSupplier: item.containerSupplier,
     accessInstructions: item.accessInstructions ?? "", recurrence: item.recurrence ?? "Semanal",
   }
 }
@@ -446,9 +447,17 @@ export default function Home() {
     const route = previous?.route ?? ""
     const status = (collectionEditing && collectionEditing !== "new" && collectionEditing.status === "Realizada" ? "Realizada" : "Agendada") as Collection["status"]
     const note = String(form.get("collectionNote")).trim()
-    const bombs = previous?.bombs ?? 0
-    const bombType = previous?.bombType ?? ""
-    const address = String(form.get("collectionAddress")).trim()
+    const bombs = Number(form.get("collectionBombs") ?? previous?.bombs ?? 0)
+    const bombType = String(form.get("collectionBombType") ?? previous?.bombType ?? "").trim()
+    const containerCapacity = String(form.get("collectionCapacity") ?? previous?.containerCapacity ?? "").trim()
+    const contractedFrequency = String(form.get("collectionContractedFrequency") ?? previous?.contractedFrequency ?? "").trim()
+    const containerSupplier = String(form.get("collectionSupplier") ?? previous?.containerSupplier ?? "").trim()
+    if (!Number.isInteger(bombs) || bombs < 0 || bombs > 1000) return toast.error("Informe uma quantidade válida de recipientes.")
+    const addressFields = Object.fromEntries(collectionAddressKeys.map(([key])=>[key,String(form.get("collectionAddress."+key) ?? "").trim()])) as CollectionAddress
+    const legacyAddress = String(form.get("collectionAddress") ?? "").trim()
+    if (addressFields.cep && normalizeCep(addressFields.cep).length !== 8) return toast.error("Informe um CEP com 8 dígitos.")
+    if (!legacyAddress && hasCollectionStreet(addressFields) && !completeCollectionAddress(addressFields)) return toast.error("Complete logradouro, número, bairro, cidade e UF da coleta.")
+    const address = completeCollectionAddress(addressFields) ? formatCollectionAddress(addressFields) : legacyAddress
     const contactName = String(form.get("collectionContact")).trim()
     const whatsapp = String(form.get("collectionWhatsapp")).replace(/\D/g, "")
     const accessInstructions = String(form.get("collectionAccess")).trim()
@@ -456,7 +465,7 @@ export default function Home() {
     if (!client || !date || !time || !status || !address) return toast.error("Preencha os dados obrigatórios da coleta.")
 
     const weight = status === "Realizada" && collectionEditing && collectionEditing !== "new" ? collectionEditing.weight : null
-    const updated: Collection = { ...(collectionEditing && collectionEditing !== "new" ? collectionEditing : {}), id: collectionEditing === "new" || !collectionEditing ? Date.now() : collectionEditing.id, client, contractId: linkedContract?.id ?? (String(form.get("collectionContractId")||"").replace(/^legacy$/,"") || previous?.contractId), clientDocument: linkedContract?.document ?? previous?.clientDocument, when: `${formatDate(date)}, ${time}`, date, time, route, bombs, bombType, address, contactName, whatsapp, accessInstructions, recurrence, weight, status, note, outcome: collectionEditing && collectionEditing !== "new" ? collectionEditing.outcome : undefined }
+    const updated: Collection = { ...(collectionEditing && collectionEditing !== "new" ? collectionEditing : {}), id: collectionEditing === "new" || !collectionEditing ? Date.now() : collectionEditing.id, client, contractId: linkedContract?.id ?? (String(form.get("collectionContractId")||"").replace(/^legacy$/,"") || previous?.contractId), clientDocument: linkedContract?.document ?? previous?.clientDocument, when: `${formatDate(date)}, ${time}`, date, time, route, bombs, bombType, containerCapacity, contractedFrequency, containerSupplier, address, addressFields, contactName, whatsapp, accessInstructions, recurrence, weight, status, note, outcome: collectionEditing && collectionEditing !== "new" ? collectionEditing.outcome : undefined }
     if (collectionEditing === "new") {
       const dates = recurrenceDates(date, recurrence)
       const generated = dates.map((generatedDate, index) => ({ ...updated, id: updated.id + index, date: generatedDate, when: `${formatDate(generatedDate)}, ${time}` }))
@@ -890,27 +899,46 @@ function MeasureDialog({ open, close, pile, save }: { open: boolean; close: (v: 
   return <Dialog open={open} onOpenChange={close}><DialogContent><form onSubmit={save}><DialogHeader><DialogTitle>Registrar medição — Leira {pile}</DialogTitle><DialogDescription>Informe os dados observados no pátio.</DialogDescription></DialogHeader><div className="my-6 grid gap-5 sm:grid-cols-2"><Field id="temperature" label="Temperatura (°C)"><Input id="temperature" name="temperature" type="number" min="0" max="100" step="0.1" required /></Field><Field id="humidity" label="Umidade (%)"><Input id="humidity" name="humidity" type="number" min="0" max="100" required /></Field><Field id="observation" label="Observação" wide><Textarea id="observation" name="observation" placeholder="Opcional" /></Field></div><DialogFooter><Button type="button" variant="outline" onClick={() => close(false)}>Cancelar</Button><Button type="submit">Registrar medição</Button></DialogFooter></form></DialogContent></Dialog>
 }
 
-function contractCollectionAddress(contract: Contract) {
-  if (contract.legalDetails?.collectionAddress?.trim()) return contract.legalDetails.collectionAddress;
-  return [
-    [contract.street, contract.streetNumber].filter(Boolean).join(", "),
-    contract.complement,
-    contract.neighborhood,
-    [contract.city, contract.state].filter(Boolean).join("/"),
-    contract.cep ? `CEP ${contract.cep}` : "",
-  ].filter(Boolean).join(" — ")
-}
-
 function CollectionDialog({ open, close, collection, routes, contracts, defaultDate, save }: {
   open: boolean; close: (value: boolean) => void; collection: Collection | "new" | null;
   routes: Route[]; contracts: Contract[]; defaultDate: string; save: (event: FormEvent<HTMLFormElement>) => void
 }) {
   const current = collection === "new" ? null : collection
   const [client, setClient] = useState(current?.client ?? "")
-  const [address, setAddress] = useState(current?.address ?? "")
+  const [addressFields, setAddressFields] = useState<CollectionAddress>(current?.addressFields ?? emptyCollectionAddress())
+  const [legacyAddress, setLegacyAddress] = useState(current && !completeCollectionAddress(current.addressFields ?? emptyCollectionAddress()) ? current.address : "")
+  const [contactName,setContactName]=useState(current?.contactName ?? "")
+  const [inheritedCep,setInheritedCep]=useState(false)
+  const [cepMessage,setCepMessage]=useState("")
+  const [cepLoading,setCepLoading]=useState(false)
+  const cepRequest=useRef<AbortController|null>(null)
+  useEffect(()=>()=>cepRequest.current?.abort(),[])
+  const changeCep = async (value:string) => {
+    cepRequest.current?.abort(); setCepLoading(false); setCepMessage(""); setInheritedCep(false)
+    const cep=formatCollectionCep(value)
+    setAddressFields(previous=>({...previous,cep}))
+    if(normalizeCep(cep).length!==8)return
+    const controller=new AbortController();cepRequest.current=controller;setCepLoading(true)
+    try {
+      const response=await fetch(`/api/cep/${normalizeCep(cep)}`,{signal:controller.signal})
+      const result=await response.json() as {street?:string;neighborhood?:string;city?:string;state?:string;error?:string}
+      if(!response.ok)throw Error(result.error||"CEP não encontrado.")
+      if(controller.signal.aborted)return
+      setAddressFields(previous=>({...previous,street:result.street??"",neighborhood:result.neighborhood??"",city:result.city??"",state:result.state??""}))
+      setCepMessage("Endereço consultado. Confira o número e o complemento.")
+    } catch(error){if(!controller.signal.aborted)setCepMessage(error instanceof Error?error.message:"Não foi possível consultar o CEP.")}
+    finally{if(!controller.signal.aborted)setCepLoading(false)}
+  }
   const [whatsapp, setWhatsapp] = useState(current?.whatsapp ?? "")
+  const [bombs,setBombs]=useState(String(current?.bombs ?? 0))
+  const [bombType,setBombType]=useState(current?.bombType ?? "")
+  const [capacity,setCapacity]=useState(current?.containerCapacity ?? "")
+  const [frequency,setFrequency]=useState(current?.contractedFrequency ?? "")
+  const [supplier,setSupplier]=useState(current?.containerSupplier ?? "")
+  const [accessInstructions,setAccessInstructions]=useState(current?.accessInstructions ?? "")
+  const [note,setNote]=useState(current?.note ?? "")
   const [selectedContract, setSelectedContract] = useState(() => current?.contractId ?? contracts.find((contract) => (contract.tradeName || contract.legalName) === current?.client)?.id ?? (current ? "legacy" : ""))
-  const [directory,setDirectory]=useState<{id:string;legalName:string;tradeName?:string;phone:string;title:string;address:string}[]>([]);
+  const [directory,setDirectory]=useState<{id:string;legalName:string;tradeName?:string|null;phone:string;title:string;address:string;fields:CollectionAddress;legacyAddress:string;inheritedCep:boolean;contactName:string;drumQuantity:number;containerType:string;collectionFrequency:string;weeklyFrequency:number|null;capacity:string;supplier:string}[]>([]);
   useEffect(()=>{let live=true;fetch("/api/operations/clients",{cache:"no-store"}).then(async r=>{if(!r.ok)throw Error();return r.json()}).then(d=>{if(live)setDirectory(d.clients)}).catch(()=>{if(live)toast.error("Falha ao carregar os clientes da coleta.")});return()=>{live=false}},[]);
   const clientContracts=directory
   const selectClient = (id: string) => {
@@ -918,25 +946,42 @@ function CollectionDialog({ open, close, collection, routes, contracts, defaultD
     const contract = clientContracts.find((item) => item.id === id)
     if (!contract) return
     setClient(contract.tradeName || contract.legalName)
-    setAddress(contract.address)
+    cepRequest.current?.abort();setCepLoading(false);setCepMessage("")
+    setAddressFields({...contract.fields,cep:formatCollectionCep(contract.fields.cep)})
+    setLegacyAddress(contract.legacyAddress)
+    setInheritedCep(contract.inheritedCep)
+    setContactName(contract.contactName)
     setWhatsapp(contract.phone)
+    setBombs(String(contract.drumQuantity ?? 0))
+    setBombType(contract.containerType ?? "")
+    setCapacity(contract.capacity ?? "")
+    setFrequency(contract.weeklyFrequency ? `${contract.weeklyFrequency} vez(es) por semana` : contract.collectionFrequency ?? "")
+    setSupplier(contract.supplier ?? "")
+    // Não transportar instruções ou observações de outro cliente.
+    if(!current && id!==selectedContract){setAccessInstructions("");setNote("")}
   }
   return <Dialog open={open} onOpenChange={close}><DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl"><form key={current?.id ?? "new"} onSubmit={save}>
-    <DialogHeader><DialogTitle>{collection === "new" ? "Adicionar nova coleta" : `Editar coleta — ${current?.client}`}</DialogTitle><DialogDescription>Selecione um cliente cadastrado para preencher o endereço da coleta.</DialogDescription></DialogHeader>
+    <DialogHeader><DialogTitle>{collection === "new" ? "Adicionar nova coleta" : `Editar coleta — ${current?.client}`}</DialogTitle><DialogDescription>Selecione um cliente para aproveitar os dados operacionais do contrato. Confira os campos antes de agendar.</DialogDescription></DialogHeader>
     <div className="my-6 grid gap-4 sm:grid-cols-2">
       <Field id="collectionRegisteredClient" label="Buscar cliente cadastrado" wide><Select value={selectedContract} onValueChange={selectClient}><SelectTrigger id="collectionRegisteredClient" className="w-full"><SelectValue placeholder="Selecione um cliente" /></SelectTrigger><SelectContent>{selectedContract === "legacy" && <SelectItem value="legacy" disabled>Cliente do registro antigo: {current?.client}</SelectItem>}{clientContracts.map((contract) => <SelectItem key={contract.id} value={contract.id}>{contract.tradeName || contract.legalName} — {contract.title}</SelectItem>)}</SelectContent></Select>{clientContracts.length === 0 && <p className="text-xs text-stone-500">Cadastre um contrato e cliente antes de programar a coleta.</p>}</Field>
       <input type="hidden" name="collectionClient" value={client} /><input type="hidden" name="collectionContractId" value={selectedContract} />
       <Field id="collectionDate" label="Data"><Input id="collectionDate" name="collectionDate" autoFocus type="date" min="2024-01-01" max="2100-12-31" defaultValue={current?.date ?? defaultDate} required /></Field>
       <Field id="collectionTime" label="Horário"><Input id="collectionTime" name="collectionTime" type="time" defaultValue={current?.time ?? "09:00"} required /></Field>
 
-      <Field id="collectionAddress" label="Endereço da coleta" wide><Input id="collectionAddress" name="collectionAddress" value={address} onChange={(event) => setAddress(event.target.value)} placeholder="Selecione um cliente ou digite o endereço" required /></Field>
-      <Field id="collectionContact" label="Nome do contato"><Input id="collectionContact" name="collectionContact" defaultValue={current?.contactName ?? ""} /></Field>
+      {legacyAddress && <Field id="collectionAddress" label="Endereço original da coleta — confira os campos abaixo" wide><Textarea id="collectionAddress" name="collectionAddress" value={legacyAddress} onChange={event=>setLegacyAddress(event.target.value)} /><p className="text-xs text-stone-600">Endereço original do contrato. Confira os campos preenchidos automaticamente; o texto será preservado se não for possível estruturá-lo completamente.</p></Field>}
+      {collectionAddressKeys.map(([key,label])=><Field key={key} id={"collectionAddress."+key} label={label}><Input id={"collectionAddress."+key} name={"collectionAddress."+key} value={addressFields[key]} inputMode={key==="cep"?"numeric":undefined} maxLength={key==="cep"?9:key==="state"?2:undefined} onChange={event=>{if(key==="cep")void changeCep(event.target.value);else setAddressFields(previous=>({...previous,[key]:key==="state"?event.target.value.toUpperCase():event.target.value}))}} />{key==="cep"&&<p className="text-xs text-stone-600" aria-live="polite">{cepLoading?"Consultando CEP…":inheritedCep?"CEP herdado da sede: confirme se corresponde ao local da coleta.":cepMessage}</p>}</Field>)}
+      <Field id="collectionContact" label="Nome do contato"><Input id="collectionContact" name="collectionContact" value={contactName} onChange={event=>setContactName(event.target.value)} /></Field>
       <Field id="collectionWhatsapp" label="WhatsApp"><Input id="collectionWhatsapp" name="collectionWhatsapp" value={whatsapp} onChange={(event) => setWhatsapp(event.target.value)} placeholder="Telefone com DDD" /></Field>
-      <Field id="collectionAccess" label="Instruções de acesso" wide><Textarea id="collectionAccess" name="collectionAccess" defaultValue={current?.accessInstructions ?? ""} placeholder="Portão, responsável, local das bombonas..." /></Field>
-      <Field id="collectionNote" label="Observação" wide><Textarea id="collectionNote" name="collectionNote" defaultValue={current?.note ?? ""} placeholder="Justificativa, ocorrência ou informação adicional" /></Field>
+      <Field id="collectionBombs" label="Quantidade de recipientes"><Input id="collectionBombs" name="collectionBombs" type="number" min="0" max="1000" step="1" value={bombs} onChange={event=>setBombs(event.target.value)} /></Field>
+      <Field id="collectionBombType" label="Tipo de recipiente"><Input id="collectionBombType" name="collectionBombType" value={bombType} onChange={event=>setBombType(event.target.value)} /></Field>
+      <Field id="collectionCapacity" label="Capacidade do recipiente"><Input id="collectionCapacity" name="collectionCapacity" value={capacity} onChange={event=>setCapacity(event.target.value)} /></Field>
+      <Field id="collectionContractedFrequency" label="Frequência contratada"><Input id="collectionContractedFrequency" name="collectionContractedFrequency" value={frequency} readOnly /><p className="text-xs text-stone-600">Informativa: não cria coletas adicionais automaticamente.</p></Field>
+      <Field id="collectionSupplier" label="Fornecedor dos recipientes"><Input id="collectionSupplier" name="collectionSupplier" value={supplier} readOnly /></Field>
+      <Field id="collectionAccess" label="Instruções de acesso" wide><Textarea id="collectionAccess" name="collectionAccess" value={accessInstructions} onChange={event=>setAccessInstructions(event.target.value)} placeholder="Portão, responsável, local das bombonas..." /></Field>
+      <Field id="collectionNote" label="Observação" wide><Textarea id="collectionNote" name="collectionNote" value={note} onChange={event=>setNote(event.target.value)} placeholder="Justificativa, ocorrência ou informação adicional" /></Field>
     </div>
     <p className="mb-5 text-sm text-stone-600">O status acompanha a data e o horário automaticamente. Para encerrar, acesse Pesagens e informe peso ou justificativa.</p>
-    <DialogFooter><Button type="button" variant="outline" onClick={() => close(false)}>Cancelar</Button><Button type="submit">{collection === "new" ? "Adicionar coleta" : "Salvar alterações"}</Button></DialogFooter>
+    <DialogFooter><Button type="button" variant="outline" onClick={() => close(false)}>Cancelar</Button><Button type="submit" disabled={cepLoading}>{collection === "new" ? "Adicionar coleta" : "Salvar alterações"}</Button></DialogFooter>
   </form></DialogContent></Dialog>
 }
 

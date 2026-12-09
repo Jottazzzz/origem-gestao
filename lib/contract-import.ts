@@ -1,5 +1,6 @@
 import type {ContractInput} from './contracts';
 import type {LegalDetails} from './legal-details';
+import {parseLegacyCollectionAddress} from './collection-address';
 export type ImportedContract=Partial<Omit<ContractInput,'legalDetails'>>&{legalDetails?:Partial<LegalDetails>};
 const digits=(v:string)=>v.replace(/\D/g,'');
 const money=(v:string)=>Number(v.replace(/\./g,'').replace(',','.'));
@@ -38,6 +39,7 @@ export function parseContractText(raw:string){
  };
  quantity(text.match(/coleta dos res[íi]duos org[âa]nicos\s*(\d+)\s*(?:\(([^)]+)\))?\s*ve[zs]/i),'weeklyFrequency');
  const collectionAddress=text.match(/3\.1\.?\s*[-–—]?.*?no endere[çc]o\s+(.+?),?\s*ap[óo]s assinatura/i)?.[1];legal('collectionAddress',collectionAddress?.replace(/,$/,'').trim());
+ if(collectionAddress){const fields=parseLegacyCollectionAddress(collectionAddress);if(fields)legal('collectionAddressFields',fields)}
  const containers=text.match(/armazenar[áa] os res[íi]duos em\s*(\d+)\s*(?:\(([^)]+)\))?\s*recipientes/i);quantity(containers,'drumQuantity','drumQuantity');
  legal('capacity',text.match(/recipientes de\s*(\d+\s*[lL])\b/i)?.[1]?.replace(/\s/g,'').toUpperCase());
  legal('supplier',text.match(/recipientes de.*?fornecid[oa]s? pel[oa]\s*(CONTRATANTE|CONTRATADA)/i)?.[1]?.toUpperCase());

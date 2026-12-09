@@ -9,7 +9,7 @@ import { getDb } from "@/db";
 import { operationCollections, operationRoutes, routeClosures } from "@/db/schema";
 import { requireSession } from "@/lib/auth";
 
-const collection = z.object({ id: z.number().int().positive(), client: z.string().min(1), date: z.string(), time: z.string(), route: z.string(), address: z.string(), addressFields: collectionAddressSchema.optional(), status: z.enum(["Agendada", "Atrasada", "Realizada", "Planejada", "Pendente", "Reagendada"]), weight: z.number().positive().nullable(), note: z.string() }).passthrough();
+const collection = z.object({ id: z.number().int().positive(), client: z.string().min(1), date: z.string(), time: z.string(), route: z.string(), address: z.string(), addressFields: collectionAddressSchema.optional(), bombs: z.number().int().min(0).max(1000).optional(), bombType: z.string().max(120).optional(), containerCapacity: z.string().max(120).optional(), contractedFrequency: z.string().max(120).optional(), containerSupplier: z.string().max(120).optional(), status: z.enum(["Agendada", "Atrasada", "Realizada", "Planejada", "Pendente", "Reagendada"]), weight: z.number().positive().nullable(), note: z.string() }).passthrough();
 const route = z.object({ id: z.number().int().positive(), name: z.string().min(1), area: z.string(), day: z.string() });
 
 export async function GET(request: Request) {

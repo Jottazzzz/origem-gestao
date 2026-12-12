@@ -20,7 +20,7 @@ Conecte o repositório `Jottazzzz/origem-gestao`, branch `main`.
 | Preview command | Deixar vazio/desabilitar neste primeiro provisionamento |
 | Root directory | Raiz do repositório |
 
-Use Node.js 22.13 ou superior (preferencialmente 24). O comando de deploy aplica as migrações no D1 remoto e publica o Worker. O token de build precisa permitir D1, publicação de Workers e edição de R2 para provisionamento automático. O binding privado `BUCKET` guarda anexos; Wrangler reutiliza o bucket vinculado nas próximas publicações. Para usar um bucket privado existente, informe seu nome em `ORIGEM_R2_BUCKET` no ambiente de build. O R2 precisa estar habilitado na conta. Não coloque tokens no código.
+Use Node.js 22.13 ou superior (preferencialmente 24). O comando de deploy aplica as migrações no D1 remoto e publica o Worker. O token de build precisa permitir acesso ao D1 e publicação de Workers. A importação de PDF/DOCX lê os dados no navegador e grava apenas os campos do cadastro no D1. A emissão usa a prévia A4 e permite salvar uma cópia local em PDF. Não coloque tokens no código.
 
 A configuração final é emitida em `dist/server/wrangler.json`. Os scripts ajustam o caminho das migrações relativo a essa saída. Não use simplesmente `wrangler deploy` com configurações antigas do ambiente de testes.
 

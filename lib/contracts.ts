@@ -21,7 +21,6 @@ export type Contract = {
   legalName: string;
   tradeName: string | null;
   document: string;
-  signed?: boolean;
   email: string;
   phone: string;
   cep: string;

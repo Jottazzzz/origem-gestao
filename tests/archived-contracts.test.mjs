@@ -214,31 +214,6 @@ test('settings persist, enforce module permissions and drive unsuccessful collec
  }finally{env.sqlite.close()}
 });
 
-test('arquivo assinado assume a prévia sem mudar vigência, com acesso autenticado', async () => {
- const env=setup();
- await seed(env,'active');
- const blobs=new Map();
- const bucket={put:async(k,stream)=>{blobs.set(k,await new Response(stream).arrayBuffer())},get:async(k)=>blobs.has(k)?{body:new Response(blobs.get(k)).body}:null,delete:async(k)=>{blobs.delete(k)}};
- const storage=load('../lib/contract-file-server.ts',{'@/lib/signed-contract-storage':{signedBucket:()=>bucket},'@/lib/signed-contract':{MAX_SIGNED_PDF_BYTES:10*1024*1024}});
- const route=load('../app/api/contracts/[id]/document/route.ts',{...env.mocks,'@/lib/signed-contract-storage':{signedBucket:()=>bucket},'@/lib/contract-file-server':storage});
- const pdf=(label)=>new File(['%PDF-'+label],label+'.pdf',{type:'application/pdf'});
- const original=await storage.storeContractFile(pdf('original'),'target','original');
- await env.db.insert(schema.contractFiles).values(original);
- const context={params:Promise.resolve({id:'target'})};
- const url='https://example.test/api/contracts/target/document';
- const form=new FormData();form.set('file',pdf('assinado'));
- const uploaded=await route.POST(new Request(url,{method:'POST',body:form}),context);
- assert.equal(uploaded.status,201);
- const meta=await (await route.GET(new Request(url),context)).json();
- assert.equal(meta.file.kind,'signed');
- const result=await route.GET(new Request(url+'?file&download'),context);
- assert.equal(await result.text(),'%PDF-assinado');
- assert.equal(env.sqlite.prepare("select status from contracts where id='target'").get().status,'active');
- assert.equal(env.sqlite.prepare("select count(*) n from contract_files where contract_id='target'").get().n,2);
- env.setUser(null);
- assert.equal((await route.GET(new Request(url+'?file'),context)).status,401);
-});
-
 test('linked collection uses the current contract address while standalone address stays editable',async()=>{
  const env=setup();try{
  await seed(env,'active');

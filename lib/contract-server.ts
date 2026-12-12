@@ -1,4 +1,3 @@
-import { contractFiles } from "@/db/schema";
 import { cleanWords } from "./contract-print";
 import { FIXED_OBJECT, FIXED_PAYMENT } from "./legal-details";
 import { desc, eq } from "drizzle-orm";
@@ -63,8 +62,7 @@ export async function contractWithEvents(id: string) {
   const [row] = await db.select().from(contracts).where(eq(contracts.id, id)).limit(1);
   if (!row) return null;
   const events = await db.select().from(contractEvents).where(eq(contractEvents.contractId, id)).orderBy(desc(contractEvents.createdAt));
-  const signed = await db.select({kind:contractFiles.kind}).from(contractFiles).where(eq(contractFiles.contractId,id));
-  return { ...toContract(row), events, signed: signed.some(file=>file.kind==="signed") };
+  return { ...toContract(row), events };
 }
 
 export function apiError(error: unknown) {

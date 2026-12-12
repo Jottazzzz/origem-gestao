@@ -13,7 +13,6 @@ export default defineConfig(async () => {
       inspectorPort: false,
       config: {
         name:"origem-gestao",main:"./worker/index.ts",compatibility_date:"2026-05-15",compatibility_flags:["nodejs_compat"],workers_dev:true,
-        r2_buckets:[{binding:"BUCKET", ...(process.env.ORIGEM_R2_BUCKET ? {bucket_name:process.env.ORIGEM_R2_BUCKET} : {})}],
         d1_databases:[{binding:"DB",database_name:"origem-gestao-producao",database_id:databaseId,migrations_dir:"drizzle"}],
       },
     })],
